@@ -312,7 +312,7 @@ def cmd_partition(args):
                 c["RESIDENT"] += 100000
         for a_hex in addr_re.findall(txt):
             c[region_of_addr(int(a_hex, 16))] += 1
-        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c"):
+        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c", "src/scene/events/stage_53_event_62.c"):
             file_reg[rel] = "RESIDENT"
         else:
             file_reg[rel] = c.most_common(1)[0][0] if c else "UNKNOWN"
@@ -524,7 +524,28 @@ def cmd_partition(args):
             ovl_binds[94].append((tramp_idx[sym], sym))
             ovl_sym_owners[sym].append(94)
         elif reg == "STAGE":
-            owners = sorted(set(stage_root_owner.get(sym, ())) | set(file_st_bins.get(d, ())))
+            owners = set(stage_root_owner.get(sym, ())) | set(file_st_bins.get(d, ()))
+            # Symbol-level co-binding: if a per-stage *_data.c table (referencing <= 4 stages)
+            # contains this STAGE trampoline alongside stage-specific functions, bind this symbol
+            # into those stages too so calling it via the table never unloads the active stage.
+            for r_dat in game_srcs:
+                if not r_dat.endswith("_data.c"):
+                    continue
+                if sym not in game_undefs[r_dat]:
+                    continue
+                co_stages = set(file_st_bins.get(r_dat, ()))
+                m_st = re.search(r"stage_([0-9a-fA-F]{2})", r_dat)
+                if m_st:
+                    idx_st = int(m_st.group(1), 16)
+                    if 0 <= idx_st < 93:
+                        co_stages.add(idx_st)
+                for peer in game_undefs[r_dat]:
+                    pd = sym2def.get(peer)
+                    if pd and pd in stage_files_set:
+                        co_stages |= set(stage_root_owner.get(peer, ())) | set(file_st_bins.get(pd, ()))
+                if 1 <= len(co_stages) <= 4:
+                    owners |= co_stages
+            owners = sorted(owners)
             if not owners:
                 # Fallback: bind in st00 so it's valid
                 owners = [0]

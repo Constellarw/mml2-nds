@@ -548,10 +548,40 @@ void ntex_move(u16 sx, u16 sy, u16 dx, u16 dy, u16 w, u16 h) {
 }
 
 void ntex_fill(u16 x, u16 y, u16 w, u16 h, u16 color15) {
-    u32 i, j;
-    for (j = 0; j < h; j++) {
-        for (i = 0; i < w; i++) {
-            write_pixel(x + i, y + j, color15);
+    if (w == 0u || h == 0u) return;
+    /* O(1) skip when the entire fill rect lies inside a registered framebuffer draw area */
+    for (int f = 0; f < s_fb_n; f++) {
+        if (x >= s_fb[f][0] && (u32)x + w <= s_fb[f][2] &&
+            y >= s_fb[f][1] && (u32)y + h <= s_fb[f][3]) {
+            s_fb_drop += (u32)w * (u32)h;
+            return;
+        }
+    }
+    for (u32 j = 0; j < h; j++) {
+        u32 py = ((u32)y + j) & 511u;
+        u32 i = 0;
+        while (i < w) {
+            u32 px = ((u32)x + i) & 1023u;
+            u32 span = 64u - (px & 63u);
+            if (span > (u32)w - i) span = (u32)w - i;
+            if (s_fb_n && in_fb(px, py)) {
+                s_fb_drop += span;
+            } else {
+                u32 ti = tile_index(px, py);
+                u16 *t = s_tile[ti];
+                if (t == NULL) {
+                    if (color15 != 0u) t = tile_alloc(ti);
+                }
+                if (t != NULL) {
+                    u16 *dst = &t[((py & 15u) << 6) | (px & 63u)];
+                    if (color15 == 0u) {
+                        memset(dst, 0, span * sizeof(u16));
+                    } else {
+                        for (u32 k = 0; k < span; k++) dst[k] = color15;
+                    }
+                }
+            }
+            i += span;
         }
     }
     bump_rect(x, y, w, h);
