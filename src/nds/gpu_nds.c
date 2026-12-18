@@ -179,6 +179,16 @@ static inline void emit_vtx(int16_t sx, int16_t sy, int16_t z) {
     s_vtx_submitted++;
 }
 
+/* Emit a vertex at exact integer DS screen pixel (dx, dy) in 256x192 space.
+ * In glOrthof32(0, 320<<4, 240<<4, 0), 1 DS pixel = (320<<4)/256 = 20 exact ortho units! */
+static inline void emit_vtx_dspx(int32_t dx, int32_t dy, int16_t z) {
+    int32_t rx = clamp_s32(dx * 20, -32760, 32760);
+    int32_t ry = clamp_s32(dy * 20, -32760, 32760);
+    GFX_VERTEX16 = ((uint32_t)(uint16_t)ry << 16) | (uint16_t)rx;
+    GFX_VERTEX16 = (uint32_t)(uint16_t)z;
+    s_vtx_submitted++;
+}
+
 static int quad_convex(const int16_t *x, const int16_t *y) {
     static const uint8_t o[4] = {0, 1, 3, 2};
     int pos = 0, neg = 0;
@@ -460,14 +470,32 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
         GFX_COLOR = rgb8_to_nds(cr, cg, cb);
         int tv0 = (int)v - voff; if (tv0 < 0) tv0 = 0;
         int tv1 = tv0 + h;
-        if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv0));
-        emit_vtx(x, y, z);
-        if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv0));
-        emit_vtx((int16_t)(x + w), y, z);
-        if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv1));
-        emit_vtx((int16_t)(x + w), (int16_t)(y + h), z);
-        if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv1));
-        emit_vtx(x, (int16_t)(y + h), z);
+        /* Crisp 1:1 native DS-pixel rendering for MML2 message font glyphs (4bpp page 0x1f, <=16x16):
+         * avoids 0.8x nearest-neighbor dropping 1-pixel vertical stems and horizontal crossbars! */
+        if (is_tex && ((s_cur_tpage & 0x1Fu) == 0x1Fu) && (((s_cur_tpage >> 7) & 3u) == 0u) &&
+            w > 0 && w <= 16 && h > 0 && h <= 16) {
+            int32_t sx = (int32_t)x + (int32_t)s_off_x - (int32_t)s_draw_x;
+            int32_t sy = (int32_t)y + (int32_t)s_off_y - (int32_t)s_draw_y;
+            int32_t dx = (sx * 4 + 2) / 5;
+            int32_t dy = (sy * 4 + 2) / 5;
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv0));
+            emit_vtx_dspx(dx, dy, z);
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv0));
+            emit_vtx_dspx(dx + w, dy, z);
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv1));
+            emit_vtx_dspx(dx + w, dy + h, z);
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv1));
+            emit_vtx_dspx(dx, dy + h, z);
+        } else {
+            if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv0));
+            emit_vtx(x, y, z);
+            if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv0));
+            emit_vtx((int16_t)(x + w), y, z);
+            if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv1));
+            emit_vtx((int16_t)(x + w), (int16_t)(y + h), z);
+            if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv1));
+            emit_vtx(x, (int16_t)(y + h), z);
+        }
         GFX_END = 0;
         s_poly_submitted++;
     }

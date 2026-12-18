@@ -345,11 +345,12 @@ static void load_disc_file_sectors(uint32_t file_number, uint32_t first_sector, 
         } else if (type == CHUNK_SOUND_BANK_5 || type == CHUNK_SOUND_BANK_14) {
             uint32_t tb = rd32(raw + 0x14), sb = rd32(raw + 0x18);
             size_t soff = ((CHUNK_HEADER_SIZE + tb + SECTOR_DATA_BYTES - 1u) / SECTOR_DATA_BYTES) * SECTOR_DATA_BYTES;
-            unpacked = (uint8_t *)malloc(tb + sb + 4u);
-            if (unpacked && soff + sb <= raw_bytes) {
-                memcpy(unpacked, raw + CHUNK_HEADER_SIZE, tb);
-                memcpy(unpacked + tb, raw + soff, sb);
-                payload = unpacked;
+            if (soff + sb <= raw_bytes) {
+                /* Compact sample payload in-place inside raw so we never double-allocate ~140 KB on the 4 MB DS heap */
+                if (soff != CHUNK_HEADER_SIZE + tb && sb > 0) {
+                    memmove(raw + CHUNK_HEADER_SIZE + tb, raw + soff, sb);
+                }
+                payload = raw + CHUNK_HEADER_SIZE;
                 payload_len = tb + sb;
             }
         } else if (CHUNK_HEADER_SIZE + size <= raw_bytes) {

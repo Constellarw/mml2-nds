@@ -26,11 +26,11 @@
 #define PAGE_SHIFT      11u
 #define PAGE_SIZE       (1u << PAGE_SHIFT)
 #define PAGE_COUNT      (SPU_RAM_SIZE >> PAGE_SHIFT)
-#define HEAP_RESERVE    (256u * 1024u)  /* never let SPU pages pull free heap below 256 KB */
-#define DS_SPU_BUDGET   (192u * 1024u)  /* max resident SPU RAM in 4 MB DS mode (96 x 2 KiB pages) */
+#define HEAP_RESERVE    (64u * 1024u)   /* keep >=64 KB free heap while letting COMMON + stage music + SFX stay 100% resident */
+#define DS_SPU_BUDGET   (448u * 1024u)  /* max resident SPU RAM in 4 MB DS mode (224 x 2 KiB pages) */
 
-#define VOICE_CHANNELS  8              /* DS channels 0..13 for SPU voices; 14..15 for XA */
-#define RING            1024u            /* samples per voice ring (14 * 512 * 2 = 14 KB) */
+#define VOICE_CHANNELS  14              /* DS channels 0..13 for SPU voices; 14..15 for XA */
+#define RING            512u            /* samples per voice ring (14 * 512 * 2 = 14 KB) */
 #define TICK_HZ         200u
 #define XA_RING         4096u           /* per-side XA ring (2 * 4096 * 2 = 16 KB; 433 ms mono @ 18.9 kHz) */
 #define XA_LEAD         1800u           /* ~95 ms pre-buffer before starting XA channels */
@@ -46,6 +46,7 @@ enum {
 };
 
 uint32_t g_nds_spu_kon = 0;
+uint32_t g_nds_spu_drops = 0;
 uint32_t g_nds_spu_pages = 0;
 uint32_t g_nds_xa_sectors = 0;
 
@@ -551,6 +552,7 @@ static void key_on_voice_locked(int i, int *out_ch) {
         v->phase = PHASE_OFF;
         v->keyed = 0;
         *out_ch = -1;
+        g_nds_spu_drops++;
         return;
     }
 
@@ -558,6 +560,8 @@ static void key_on_voice_locked(int i, int *out_ch) {
     s_ch_owner[c] = (int8_t)i;
     v->ch = -1; /* set after async FIFO send */
     fill_ring(v, s_ring[c], lead_of(v->rate));
+    /* Step 1 tick (5 ms) before computing initial hw_vol so instant-attack percussion/SFX don't start muted */
+    env_run(v, 44100u / TICK_HZ);
     hw_levels(v, &v->hw_vol, &v->hw_pan);
     *out_ch = c;
     g_nds_spu_kon++;
@@ -594,12 +598,12 @@ void nds_spu_tick(void) {
     const uint32_t k_seq_period = 80434u;
     uint32_t acc = s_seq_rem + dt;
     int steps = 0;
-    while (acc >= k_seq_period && steps < 16) {
+    while (acc >= k_seq_period && steps < 48) {
         acc -= k_seq_period;
         UpdateSequencePlayback();
         steps++;
     }
-    if (acc >= k_seq_period * 4u) acc = 0;
+    if (acc >= k_seq_period * 48u) acc = 0;
     s_seq_rem = acc;
 }
 
