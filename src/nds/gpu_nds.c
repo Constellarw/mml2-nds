@@ -115,13 +115,10 @@ void nds_gpu_begin_frame(void) {
 }
 
 void nds_gpu_present_frame(void) {
-    int old_ime = enterCriticalSection();
     ntex_before_flush();
     glFlush(0);
-    ntex_flush_issued();
-    leaveCriticalSection(old_ime);
-    swiWaitForVBlank();
     ntex_after_flush();
+    swiWaitForVBlank();
 }
 
 void nds_gpu_upload_rect(int x, int y, int w, int h, const uint16_t *pixels) {

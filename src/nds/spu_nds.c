@@ -26,12 +26,12 @@
 #define PAGE_SHIFT      11u
 #define PAGE_SIZE       (1u << PAGE_SHIFT)
 #define PAGE_COUNT      (SPU_RAM_SIZE >> PAGE_SHIFT)
-#define HEAP_RESERVE    (64u * 1024u)   /* keep >=64 KB free heap while letting COMMON + stage music + SFX stay 100% resident */
-#define DS_SPU_BUDGET   (448u * 1024u)  /* max resident SPU RAM in 4 MB DS mode (224 x 2 KiB pages) */
+#define HEAP_RESERVE    (160u * 1024u)  /* keep >=192 KB free heap so overlays/disc loads never OOM on 4 MB DS */
+#define DS_SPU_BUDGET   (384u * 1024u)  /* max resident SPU RAM in 4 MB DS mode (160 x 2 KiB pages) */
 
-#define VOICE_CHANNELS  14              /* DS channels 0..13 for SPU voices; 14..15 for XA */
+#define VOICE_CHANNELS  8              /* DS channels 0..13 for SPU voices; 14..15 for XA */
 #define RING            1024u            /* samples per voice ring (14 * 512 * 2 = 14 KB) */
-#define TICK_HZ         200u
+#define TICK_HZ         60u
 #define XA_RING         4096u           /* per-side XA ring (2 * 4096 * 2 = 16 KB; 433 ms mono @ 18.9 kHz) */
 #define XA_LEAD         1800u           /* ~95 ms pre-buffer before starting XA channels */
 #define XA_REFILL       1024u
@@ -79,6 +79,8 @@ typedef struct {
     int16_t  dec[28];
     uint8_t  dec_i;
     uint32_t rate;
+    uint32_t period;
+    uint32_t inv_period;
     uint32_t wpos, rpos, rrem;
     uint32_t end_pos;
     uint8_t  hw_vol, hw_pan;
@@ -110,7 +112,6 @@ static uint8_t  s_xa_half_odd = 0;
 /* ---- Async FIFO sound start (never blocks ARM9 waiting for ARM7 reply) ---- */
 static void play_async_vp(int ch, const void *data, uint32_t bytes, uint16_t freq, uint8_t vol, uint8_t pan) {
     FifoMessage msg;
-    while (fifoCheckValue32(FIFO_SOUND)) (void)fifoGetValue32(FIFO_SOUND);
     msg.type = SOUND_PLAY_MESSAGE;
     msg.SoundPlay.data = data;
     msg.SoundPlay.dataSize = bytes >> 2;
@@ -121,7 +122,18 @@ static void play_async_vp(int ch, const void *data, uint32_t bytes, uint16_t fre
     msg.SoundPlay.loop = true;
     msg.SoundPlay.format = SoundFormat_16Bit;
     msg.SoundPlay.channel = (int8_t)ch;
+    int ime = enterCriticalSection();
+    { int ime = enterCriticalSection(); while (fifoCheckValue32(FIFO_SOUND)) (void)fifoGetValue32(FIFO_SOUND); leaveCriticalSection(ime); }
     fifoSendDatamsg(FIFO_SOUND, sizeof(msg), (uint8_t *)&msg);
+    leaveCriticalSection(ime);
+}
+
+static inline void voice_set_rate(Voice *v, uint32_t rate) {
+    v->rate = rate;
+    uint32_t per = rate ? (2u * (0x1000000u / rate)) : 0x1000000u;
+    if (per == 0u) per = 1u;
+    v->period = per;
+    v->inv_period = (uint32_t)(((1ULL << 32) + (uint64_t)per - 1ULL) / (uint64_t)per);
 }
 
 static inline uint32_t hw_period(uint32_t rate) {
@@ -155,6 +167,12 @@ static int evict_one_page(void) {
     leaveCriticalSection(ime);
     free(ptr);
     return 1;
+}
+
+void nds_spu_reclaim(uint32_t min_free_bytes) {
+    while (nds_free_heap_bytes() < min_free_bytes) {
+        if (!evict_one_page()) break;
+    }
 }
 
 static uint8_t *spu_page_alloc(uint32_t p) {
@@ -233,50 +251,78 @@ static inline void spu_read_block16(uint32_t addr, uint8_t out[16]) {
 static const int16_t k_f0[5] = { 0, 60, 115, 98, 122 };
 static const int16_t k_f1[5] = { 0,  0, -52, -55, -60 };
 
-static ITCM_CODE void decode_block(Voice *v) {
-    uint8_t blk[16];
-    spu_read_block16(v->cur, blk);
-    uint8_t shift = blk[0] & 0x0Fu;
+static inline int32_t clamp16(int32_t x) {
+    if ((int32_t)(int16_t)x != x) return (x < 0) ? -32768 : 32767;
+    return x;
+}
+
+static ITCM_CODE void decode_block_to(Voice *v, int16_t *dst) {
+    uint8_t blk_buf[16];
+    const uint8_t *blk;
+    uint32_t cur = v->cur & (SPU_RAM_SIZE - 1u);
+    uint32_t pg_idx = cur >> PAGE_SHIFT;
+    uint32_t pg_off = cur & (PAGE_SIZE - 1u);
+    const uint8_t *pg = s_page[pg_idx];
+    if (pg && pg_off <= PAGE_SIZE - 16u) {
+        blk = pg + pg_off;
+    } else {
+        spu_read_block16(cur, blk_buf);
+        blk = blk_buf;
+    }
+    uint32_t hdr = blk[0];
+    uint32_t shift = hdr & 0x0Fu;
     if (shift > 12u) shift = 9u;
-    uint8_t filt = (blk[0] >> 4) & 0x07u;
+    uint32_t filt = (hdr >> 4) & 0x07u;
     if (filt > 4u) filt = 4u;
     uint8_t flags = blk[1];
-    int32_t f0 = k_f0[filt];
-    int32_t f1 = k_f1[filt];
     int32_t old = v->old;
     int32_t older = v->older;
 
-    if (flags & 0x04u) v->repeat = v->cur;
+    if (flags & 0x04u) v->repeat = cur;
 
-    for (int i = 0; i < 14; i++) {
-        uint8_t b = blk[2 + i];
-        int32_t s0 = (int32_t)(int16_t)((uint16_t)(b & 0x0Fu) << 12) >> shift;
-        int32_t s1 = (int32_t)(int16_t)((uint16_t)(b & 0xF0u) << 8)  >> shift;
+    if (filt == 0u) {
+        for (int i = 0; i < 14; i++) {
+            uint32_t b = blk[2 + i];
+            int32_t o0 = (int32_t)(int16_t)((b & 0x0Fu) << 12) >> shift;
+            int32_t o1 = (int32_t)(int16_t)((b & 0xF0u) << 8)  >> shift;
+            dst[i * 2]     = (int16_t)o0;
+            dst[i * 2 + 1] = (int16_t)o1;
+            older = o0; old = o1;
+        }
+    } else {
+        int32_t f0 = k_f0[filt];
+        int32_t f1 = k_f1[filt];
+        for (int i = 0; i < 14; i++) {
+            uint32_t b = blk[2 + i];
+            int32_t s0 = (int32_t)(int16_t)((b & 0x0Fu) << 12) >> shift;
+            int32_t o0 = clamp16(s0 + ((old * f0 + older * f1 + 32) >> 6));
+            older = old; old = o0;
+            dst[i * 2] = (int16_t)o0;
 
-        int32_t o0 = s0 + ((old * f0 + older * f1 + 32) >> 6);
-        if (o0 < -32768) o0 = -32768; else if (o0 > 32767) o0 = 32767;
-        older = old; old = o0;
-        v->dec[i * 2] = (int16_t)o0;
-
-        int32_t o1 = s1 + ((old * f0 + older * f1 + 32) >> 6);
-        if (o1 < -32768) o1 = -32768; else if (o1 > 32767) o1 = 32767;
-        older = old; old = o1;
-        v->dec[i * 2 + 1] = (int16_t)o1;
+            int32_t s1 = (int32_t)(int16_t)((b & 0xF0u) << 8) >> shift;
+            int32_t o1 = clamp16(s1 + ((old * f0 + older * f1 + 32) >> 6));
+            older = old; old = o1;
+            dst[i * 2 + 1] = (int16_t)o1;
+        }
     }
     v->old = old;
     v->older = older;
-    v->dec_i = 0;
 
     if (flags & 0x01u) {
         if (flags & 0x02u) {
             v->cur = v->repeat & (SPU_RAM_SIZE - 1u);
         } else {
             v->ended = 1;
-            v->cur = (v->cur + 16u) & (SPU_RAM_SIZE - 1u);
+            v->cur = (cur + 16u) & (SPU_RAM_SIZE - 1u);
         }
     } else {
-        v->cur = (v->cur + 16u) & (SPU_RAM_SIZE - 1u);
+        v->cur = (cur + 16u) & (SPU_RAM_SIZE - 1u);
     }
+}
+
+static ITCM_CODE void decode_block(Voice *v) {
+    decode_block_to(v, v->dec);
+    v->dec_i = 0;
 }
 
 /* ---- PS1 ADSR envelope ---- */
@@ -390,6 +436,29 @@ static void chan_release(Voice *v) {
 static ITCM_CODE void fill_ring(Voice *v, int16_t *ring, uint32_t target) {
     if (target <= v->wpos) return;
     uint32_t start = v->wpos;
+    /* Drain any leftover samples in v->dec */
+    while (v->wpos < target && v->dec_i < 28u) {
+        ring[v->wpos & (RING - 1u)] = v->dec[v->dec_i++];
+        v->wpos++;
+        if (v->ended && v->dec_i >= 28u && v->end_pos == 0) v->end_pos = v->wpos;
+    }
+    /* Fast direct-to-ring 28-sample block decode (zero intermediate copy!) */
+    while (!v->ended && v->wpos + 28u <= target) {
+        uint32_t idx = v->wpos & (RING - 1u);
+        if (idx + 28u <= RING) {
+            decode_block_to(v, ring + idx);
+            v->wpos += 28u;
+            if (v->ended && v->end_pos == 0) v->end_pos = v->wpos;
+        } else {
+            decode_block(v);
+            while (v->dec_i < 28u) {
+                ring[v->wpos & (RING - 1u)] = v->dec[v->dec_i++];
+                v->wpos++;
+            }
+            if (v->ended && v->end_pos == 0) v->end_pos = v->wpos;
+        }
+    }
+    /* Tail (< 28 samples or ended silence) */
     while (v->wpos < target) {
         int16_t s = 0;
         if (!v->ended || v->dec_i < 28u) {
@@ -411,28 +480,27 @@ static ITCM_CODE void fill_ring(Voice *v, int16_t *ring, uint32_t target) {
 }
 
 static inline uint32_t lead_of(uint32_t rate) {
-    uint32_t l = rate / 30u + 64u;
+    uint32_t l = ((rate * 3u) >> 7) + 96u; /* ~23 ms lead at 80 Hz tick */
     return (l > RING - 64u) ? (RING - 64u) : l;
 }
 
-static void advance_voice(Voice *v, uint32_t dt) {
-    uint32_t per = hw_period(v->rate);
-    uint64_t t = (uint64_t)dt + v->rrem;
-    if (t < 0x80000000u) {
-        uint32_t q = (uint32_t)t / per;
-        v->rpos += q;
-        v->rrem = (uint32_t)t - q * per;
-    } else {
-        v->rpos += (uint32_t)(t / per);
-        v->rrem = (uint32_t)(t % per);
-    }
+static inline void advance_voice(Voice *v, uint32_t dt) {
+    if (v->period == 0u || v->inv_period == 0u) voice_set_rate(v, v->rate ? v->rate : 100u);
+    uint32_t per = v->period;
+    uint64_t t = (uint64_t)dt + (uint64_t)v->rrem;
+    uint32_t q = (uint32_t)((t * (uint64_t)v->inv_period) >> 32);
+    uint64_t rem = t - (uint64_t)q * (uint64_t)per;
+    while (rem >= per) { rem -= per; q++; }
+    v->rpos += q;
+    v->rrem = (uint32_t)rem;
 }
 
 /* ---- 200 Hz Timer 1 IRQ ---- */
-static void spu_tick_irq(void) {
+static ITCM_CODE void spu_tick_irq(void) {
     uint32_t now = cpuGetTiming();
     uint32_t dt = now - s_last_clk;
-    uint32_t n44 = (dt < 97000u) ? ((dt * 44100u) / CLK) : (uint32_t)(((uint64_t)dt * 44100u) / CLK);
+    /* 44100 / 33513982 = 5652266 / 2^32 */
+    uint32_t n44 = (uint32_t)(((uint64_t)dt * 5652266ULL) >> 32);
     s_last_clk = now;
 
     for (int i = 0; i < SPU_VOICES; i++) {
@@ -444,7 +512,7 @@ static void spu_tick_irq(void) {
             continue;
         }
         advance_voice(v, dt);
-        if (v->phase == PHASE_OFF || (v->ended && v->end_pos && v->rpos >= v->end_pos)) {
+        if (v->phase == PHASE_OFF || (v->phase == PHASE_RELEASE && v->env < 64) || (v->ended && v->end_pos && v->rpos >= v->end_pos)) {
             if (v->ended) v->env = 0;
             v->phase = PHASE_OFF;
             v->keyed = 0;
@@ -456,8 +524,10 @@ static void spu_tick_irq(void) {
         {
             uint8_t vol, pan;
             hw_levels(v, &vol, &pan);
-            if (vol != v->hw_vol) { soundSetVolume(v->ch, vol); v->hw_vol = vol; }
-            if (pan != v->hw_pan) { soundSetPan(v->ch, pan); v->hw_pan = pan; }
+            int dv = (int)vol - (int)v->hw_vol;
+            if (vol == 0 || dv >= 2 || dv <= -2) { soundSetVolume(v->ch, vol); v->hw_vol = vol; }
+            int dp = (int)pan - (int)v->hw_pan;
+            if (dp >= 2 || dp <= -2) { soundSetPan(v->ch, pan); v->hw_pan = pan; }
         }
     }
 
@@ -542,7 +612,7 @@ static void key_on_voice_locked(int i, int *out_ch) {
     v->phase = PHASE_ATTACK;
     v->env = 0;
     v->env_ctr = 0;
-    v->rate = pitch_rate(v->pitch);
+    voice_set_rate(v, pitch_rate(v->pitch));
     v->wpos = 0;
     v->rpos = 0;
     v->rrem = 0;
@@ -599,7 +669,7 @@ void nds_spu_init(void) {
 
 void nds_spu_tick(void) {
     /* Drain any stray ARM7 FIFO_SOUND replies */
-    while (fifoCheckValue32(FIFO_SOUND)) (void)fifoGetValue32(FIFO_SOUND);
+    { int ime = enterCriticalSection(); while (fifoCheckValue32(FIFO_SOUND)) (void)fifoGetValue32(FIFO_SOUND); leaveCriticalSection(ime); }
 
     if (!s_seq_timer_enabled) return;
     /* Drive MML2's native sequenced BGM at 416.67 Hz (PS1 ROOT_COUNTER_2 = 2.4 ms/tick) */
@@ -610,12 +680,12 @@ void nds_spu_tick(void) {
     const uint32_t k_seq_period = 80434u;
     uint32_t acc = s_seq_rem + dt;
     int steps = 0;
-    while (acc >= k_seq_period && steps < 48) {
+    while (acc >= k_seq_period && steps < 16) {
         acc -= k_seq_period;
         UpdateSequencePlayback();
         steps++;
     }
-    if (acc >= k_seq_period * 48u) acc = 0;
+    if (acc >= k_seq_period * 16u) acc = 0;
     s_seq_rem = acc;
 }
 
@@ -811,7 +881,7 @@ static void apply_voice_attr_locked(int i, const SpuVoiceAttr *attr) {
     if (m & 0x002u) v->vol_r = attr->volume.right;
     if (m & AUDIO_VOICE_PITCH) {
         v->pitch = attr->pitch;
-        v->rate = pitch_rate(v->pitch);
+        voice_set_rate(v, pitch_rate(v->pitch));
         if (v->ch >= 0) soundSetFreq(v->ch, (uint16_t)v->rate);
     }
     if (m & AUDIO_VOICE_ADDRESS) v->start_addr = (uint32_t)attr->addr;
@@ -858,7 +928,7 @@ void SpuSetVoicePitch(int vnum, unsigned short pitch) {
     if (vnum < 0 || vnum >= SPU_VOICES) return;
     int ime = enterCriticalSection();
     s_v[vnum].pitch = pitch;
-    s_v[vnum].rate = pitch_rate(pitch);
+    voice_set_rate(&s_v[vnum], pitch_rate(pitch));
     if (s_v[vnum].ch >= 0) soundSetFreq(s_v[vnum].ch, (uint16_t)s_v[vnum].rate);
     leaveCriticalSection(ime);
 }

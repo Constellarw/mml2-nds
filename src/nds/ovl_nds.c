@@ -120,6 +120,7 @@ int nds_ovl_load_by_id(const char *id) {
 
     g_nds_ovl_loads++;
     nds_ovl_unload_slot(kind);
+    nds_spu_reclaim(200u * 1024u);
 
     static const char *const kPrefixes[] = {
         "fat:/mml2/ovl/",

@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <dirent.h>
 
 #ifndef NDS_CD_IOBUF
 #define NDS_CD_IOBUF 8192u
@@ -88,8 +89,10 @@ static int read_sectors(uint32_t start_lba, uint32_t count, uint8_t *dst) {
 int nds_disc_init(void) {
     static const char *const kPaths[] = {
         "fat:/mml2/mml2.bin",
+        "fat:/mml2/Mega Man Legends 2 (USA) (Track 1).bin",
         "fat:/mml2.bin",
         "sd:/mml2/mml2.bin",
+        "sd:/mml2/Mega Man Legends 2 (USA) (Track 1).bin",
         "sd:/mml2.bin",
         "fat:/Mega Man Legends 2 (USA) (Track 1).bin",
         "nitro:/mml2.bin",
@@ -126,6 +129,36 @@ int nds_disc_init(void) {
             fclose(fp);
             s_disc_fp = NULL;
         }
+    }
+    /* Fallback: scan fat:/mml2/ and sd:/mml2/ for any raw PS1 .bin with ISO9660 PVD */
+    static const char *const kDirs[] = { "fat:/mml2", "sd:/mml2" };
+    for (size_t d = 0; d < sizeof(kDirs) / sizeof(kDirs[0]); d++) {
+        DIR *dir = opendir(kDirs[d]);
+        if (!dir) continue;
+        struct dirent *ent;
+        while ((ent = readdir(dir)) != NULL) {
+            size_t nlen = strlen(ent->d_name);
+            if (nlen < 5) continue;
+            const char *ext = ent->d_name + nlen - 4;
+            if ((ext[0] != '.') || ((ext[1]|32) != 'b') || ((ext[2]|32) != 'i') || ((ext[3]|32) != 'n')) continue;
+            char cand[128];
+            snprintf(cand, sizeof(cand), "%s/%s", kDirs[d], ent->d_name);
+            FILE *fp = fopen(cand, "rb");
+            if (!fp) continue;
+#if defined(__NDS__) && NDS_CD_IOBUF
+            (void)setvbuf(fp, NULL, _IOFBF, (size_t)NDS_CD_IOBUF);
+#endif
+            uint8_t sec[SECTOR_DATA_BYTES];
+            s_disc_fp = fp;
+            if (read_sector(16, sec) == 0 && memcmp(sec + 1, "CD001", 5) == 0) {
+                snprintf(s_disc_path, sizeof(s_disc_path), "%s", cand);
+                closedir(dir);
+                return 0;
+            }
+            fclose(fp);
+            s_disc_fp = NULL;
+        }
+        closedir(dir);
     }
     return -1;
 }
@@ -295,6 +328,7 @@ static void load_disc_file_sectors(uint32_t file_number, uint32_t first_sector, 
 
         /* Read this single chunk's sectors into a temporary buffer */
         uint32_t raw_bytes = sectors * SECTOR_DATA_BYTES;
+        nds_spu_reclaim(raw_bytes + 65536u);
         uint8_t *raw = (uint8_t *)malloc(raw_bytes);
         if (!raw) {
             nds_log("disc: OOM %uB for chunk type %u", (unsigned)raw_bytes, (unsigned)type);
@@ -585,7 +619,12 @@ void nds_disc_tick_stream(void) {
     const uint32_t k_target_buf = 2800u;
     int scanned = 0;
     int decoded = 0;
-    static uint8_t s_raw_sec[RAW_SECTOR_BYTES];
+    /* 8-sector (18.4 KB) sequential read-ahead buffer: turns 8-16 random DLDI fseek+fread(24) calls/frame
+     * into 1 single contiguous SD read every ~2-3 frames on real R4 flashcards! */
+    enum { XA_PREFETCH_SECS = 8 };
+    static uint8_t s_xa_buf[XA_PREFETCH_SECS * RAW_SECTOR_BYTES];
+    static uint32_t s_xa_buf_lba = 0xFFFFFFFFu;
+    static uint32_t s_xa_buf_cnt = 0;
 
     while (!s_xa_eof && nds_spu_xa_buffered() < k_target_buf && decoded < 2 && scanned < 16) {
         if (s_xa_cur_lba > s_xa_end_lba) {
@@ -593,26 +632,28 @@ void nds_disc_tick_stream(void) {
             break;
         }
         uint32_t lba = s_xa_cur_lba++;
-        int32_t adj = (int32_t)lba + s_lba_bias;
-        if (!s_disc_fp || adj < 0) { s_xa_eof = 1; break; }
-        uint64_t off = (uint64_t)(uint32_t)adj * RAW_SECTOR_BYTES;
-        if (fseek(s_disc_fp, (long)off, SEEK_SET) != 0 || fread(s_raw_sec, 1, 24, s_disc_fp) != 24) {
-            s_xa_eof = 1;
-            break;
+        if (lba < s_xa_buf_lba || lba >= s_xa_buf_lba + s_xa_buf_cnt) {
+            int32_t adj = (int32_t)lba + s_lba_bias;
+            if (!s_disc_fp || adj < 0) { s_xa_eof = 1; break; }
+            uint32_t rem_secs = (s_xa_end_lba - lba) + 1u;
+            uint32_t want = rem_secs < XA_PREFETCH_SECS ? rem_secs : XA_PREFETCH_SECS;
+            uint64_t off = (uint64_t)(uint32_t)adj * RAW_SECTOR_BYTES;
+            if (fseek(s_disc_fp, (long)off, SEEK_SET) != 0) { s_xa_eof = 1; break; }
+            size_t got_bytes = fread(s_xa_buf, 1, (size_t)want * RAW_SECTOR_BYTES, s_disc_fp);
+            s_xa_buf_lba = lba;
+            s_xa_buf_cnt = (uint32_t)(got_bytes / RAW_SECTOR_BYTES);
+            if (s_xa_buf_cnt == 0) { s_xa_eof = 1; break; }
         }
+        const uint8_t *raw_sec = s_xa_buf + (lba - s_xa_buf_lba) * RAW_SECTOR_BYTES;
         scanned++;
-        uint8_t sub_ch   = s_raw_sec[17];
-        uint8_t submode  = s_raw_sec[18];
-        uint8_t coding   = s_raw_sec[19];
+        uint8_t sub_ch   = raw_sec[17];
+        uint8_t submode  = raw_sec[18];
+        uint8_t coding   = raw_sec[19];
         if ((submode & 0x24u) == 0x24u && sub_ch == s_xa_channel) {
-            if (fread(s_raw_sec + 24, 1, RAW_SECTOR_BYTES - 24, s_disc_fp) != RAW_SECTOR_BYTES - 24) {
-                s_xa_eof = 1;
-                break;
-            }
             if ((coding & 0x30u) == 0u) { /* 4-bit ADPCM */
                 int stereo = ((coding & 0x03u) == 1u) ? 1 : 0;
                 uint32_t rate = ((coding & 0x0Cu) == 4u) ? 18900u : 37800u;
-                decode_xa_sector_4bit(s_raw_sec, stereo, rate);
+                decode_xa_sector_4bit(raw_sec, stereo, rate);
                 decoded++;
             }
             if (submode & 0x81u) { /* EOF or EOR */

@@ -24,6 +24,7 @@ void nds_pad_poll(void);
 
 void nds_spu_init(void);
 void nds_spu_tick(void);
+void nds_spu_reclaim(uint32_t min_free_bytes);
 
 /* XA audio ring player (DS channels 14 & 15) */
 void nds_spu_xa_push(const int16_t *pcm, int channels, uint32_t frames, uint32_t rate);

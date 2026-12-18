@@ -61,6 +61,8 @@ static u32 s_global_gen;
 static TexSlot s_ts[2][SLOTS_PER_HALF];
 static PalEntry s_p4[2][PAL4_ENTRIES];
 static PalEntry s_p8[2][PAL8_ENTRIES];
+typedef struct { u8 cur_mask, prev_mask; u32 cur_frame, prev_frame; } PageHull;
+static PageHull s_hull[2][32];
 static u32 s_age;
 static u32 s_frame = 1;
 static int s_back;            /* half the frame being built uses */
@@ -367,6 +369,7 @@ void ntex_reset(void) {
     memset(s_ts, 0, sizeof(s_ts));
     memset(s_p4, 0, sizeof(s_p4));
     memset(s_p8, 0, sizeof(s_p8));
+    memset(s_hull, 0, sizeof(s_hull));
     for (i = 0; i < REGIONS; i++) {
         s_region_gen[i]++;
     }
@@ -794,12 +797,108 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
 #define NDS_TEX_RESERVE 1
 #endif
 static u32 clut_gen(u16 clut, u32 ncolors);
-static u32 s_last_over_frame = 0x80000000u;   /* last frame the pool ran out: consolidation only runs under pressure */
+static u32 s_last_over_frame = 0x80000000u;
 
-/* take the oldest group of units no polygon of this frame uses and make it a new entry; 0xFFFFFFFF when none is free */
-/* Under pressure (a real drop in the last 120 frames) the last TEX_RESERVE units of a frame are kept for 2D sprites:
- * the HUD and dialogue glyphs come late in the ordering table and used to be what found no slot. Cold, out of ITCM. */
-#define TEX_RESERVE 4u
+static inline void hull_record(u8 cx, u8 cy, u8 tp, u8 vh_orig) {
+    PageHull *h = &s_hull[tp][(u32)cy * 16u + cx];
+    u32 lo = (u32)(vh_orig >> 3), hi = (u32)(vh_orig & 7u);
+    u8 bits = (u8)(((2u << hi) - (1u << lo)) & 0xFFu);
+    if (h->cur_frame != s_frame) {
+        h->prev_mask = h->cur_mask;
+        h->prev_frame = h->cur_frame;
+        h->cur_mask = bits;
+        h->cur_frame = s_frame;
+    } else {
+        h->cur_mask |= bits;
+    }
+}
+
+static inline void mask_cluster(u8 mask, u32 req_lo, u32 req_hi, u32 *out_lo, u32 *out_hi) {
+    u32 lo = req_lo, hi = req_hi;
+    while (lo > 0u) {
+        if (mask & (1u << (lo - 1u))) { lo--; }
+        else if (lo >= 2u && (mask & (1u << (lo - 2u)))) { lo -= 2u; }
+        else break;
+    }
+    while (hi < 7u) {
+        if (mask & (1u << (hi + 1u))) { hi++; }
+        else if (hi <= 5u && (mask & (1u << (hi + 2u)))) { hi += 2u; }
+        else break;
+    }
+    *out_lo = lo;
+    *out_hi = hi;
+}
+
+static inline u8 hull_recent_mask(u8 cx, u8 cy, u8 tp) {
+    const PageHull *h = &s_hull[tp][(u32)cy * 16u + cx];
+    u8 m = 0;
+    if (h->cur_frame != 0u && s_frame - h->cur_frame <= 4u) m |= h->cur_mask;
+    if (h->prev_frame != 0u && s_frame - h->prev_frame <= 4u) m |= h->prev_mask;
+    return m;
+}
+
+static void preframe_defrag(void) {
+    TexSlot *ts = s_ts[s_back];
+    u32 i;
+    for (i = 0; i < SLOTS_PER_HALF; i++) {
+        TexSlot *e = &ts[i];
+        if (!e->valid || !e->head) continue;
+        if (s_frame - e->frame > 4u) {
+            u32 k, n = e->nslots;
+            for (k = i; k < i + n && k < SLOTS_PER_HALF; k++) {
+                ts[k].valid = 0;
+                ts[k].head = 0;
+            }
+            continue;
+        }
+        if (e->tp < 2u) {
+            u8 m = hull_recent_mask(e->cx, e->cy, e->tp);
+            u32 elo = (u32)(e->vh >> 3), ehi = (u32)(e->vh & 7u);
+            u32 clo = elo, chi = ehi;
+            int drop = 0;
+            if (m) {
+                mask_cluster(m, elo, ehi, &clo, &chi);
+                if (clo < elo || chi > ehi) drop = 1;
+            }
+            if (!drop) {
+                u32 j;
+                for (j = 0; j < SLOTS_PER_HALF; j++) {
+                    TexSlot *o = &ts[j];
+                    if (j == i || !o->valid || !o->head) continue;
+                    if (o->cx == e->cx && o->cy == e->cy && o->tp == e->tp && o->nw == e->nw && o->remap == e->remap) {
+                        u32 olo = (u32)(o->vh >> 3), ohi = (u32)(o->vh & 7u);
+                        if (olo <= ehi && ohi >= elo) { drop = 1; break; }
+                    }
+                }
+            }
+            if (drop) {
+                u32 k, n = e->nslots;
+                for (k = i; k < i + n && k < SLOTS_PER_HALF; k++) {
+                    ts[k].valid = 0;
+                    ts[k].head = 0;
+                }
+            }
+        }
+    }
+    {
+        u32 total_free = 0, run = 0, max_run = 0;
+        for (i = 0; i < SLOTS_PER_HALF; i++) {
+            if (!ts[i].valid) {
+                total_free++;
+                run++;
+                if (run > max_run) max_run = run;
+            } else {
+                run = 0;
+            }
+        }
+        if ((max_run < 8u && total_free >= 4u && (SLOTS_PER_HALF - total_free) >= 40u) ||
+            (s_frame - s_last_over_frame <= 2u && max_run < 8u)) {
+            memset(ts, 0, sizeof(s_ts[0]));
+        }
+    }
+}
+
+#define TEX_RESERVE 2u
 static int s_tex_prio;
 void ntex_set_prio(int prio) { s_tex_prio = prio; }
 static __attribute__((noinline)) int reserve_blocks(u32 units) {
@@ -813,28 +912,43 @@ static __attribute__((noinline)) int reserve_blocks(u32 units) {
 
 static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u8 remap, u32 gen) {
     TexSlot *ts = s_ts[s_back];
-    u32 i, best = 0xFFFFFFFFu, best_age = 0xFFFFFFFFu;
+    u32 i, best = 0xFFFFFFFFu, best_rec = 2u, best_rlen = 0xFFFFFFFFu, best_age = 0xFFFFFFFFu;
     if (NDS_TEX_RESERVE && !s_tex_prio && s_frame - s_last_over_frame < 120u && reserve_blocks(units)) {
         s_frame_tex_overflow++;
         return 0xFFFFFFFEu;
     }
-    /* free group of aligned units not used by this frame, oldest first */
-    for (i = 0; i + units <= SLOTS_PER_HALF; i++) {
-        u32 k, age = 0;
-        int ok = 1;
-        for (k = 0; k < units; k++) {
-            TexSlot *e = &ts[ts[i + k].valid ? ts[i + k].owner : i + k];
-            if (ts[i + k].valid && e->frame == s_frame) {
-                ok = 0;
-                break;
-            }
-            if (ts[i + k].valid && e->age > age) {
-                age = e->age;
-            }
+    i = 0;
+    while (i < SLOTS_PER_HALF) {
+        u32 rstart, rlen, pass;
+        if (ts[i].valid && ts[ts[i].owner].frame == s_frame) {
+            i++;
+            continue;
         }
-        if (ok && age < best_age) {
-            best_age = age;
-            best = i;
+        rstart = i;
+        while (i < SLOTS_PER_HALF && !(ts[i].valid && ts[ts[i].owner].frame == s_frame)) {
+            i++;
+        }
+        rlen = i - rstart;
+        if (rlen < units) continue;
+        for (pass = 0; pass < 2u; pass++) {
+            u32 pos = (pass == 0u) ? rstart : (i - units);
+            u32 k, rec = 0u, age = 0u;
+            if (pass == 1u && pos == rstart) break;
+            for (k = 0; k < units; k++) {
+                if (ts[pos + k].valid) {
+                    const TexSlot *e = &ts[ts[pos + k].owner];
+                    if (s_frame - e->frame <= 2u) rec = 1u;
+                    if (e->age > age) age = e->age;
+                }
+            }
+            if (rec < best_rec ||
+                (rec == best_rec && rlen < best_rlen) ||
+                (rec == best_rec && rlen == best_rlen && age < best_age)) {
+                best_rec = rec;
+                best_rlen = rlen;
+                best_age = age;
+                best = pos;
+            }
         }
     }
     if (best == 0xFFFFFFFFu) {
@@ -877,9 +991,7 @@ static int get_window(u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
     const u32 units = (bytes + SLOT_BYTES - 1u) / SLOT_BYTES;
     const u32 gen = page_gen(cx, cy, tp == 4u ? 1u : tp == 5u ? 2u : 4u);
     u32 i;
-    if (units > SLOTS_PER_HALF / 4u) {
-        return -2;  /* too big for a window texture: the caller draws without the window */
-    }
+    if (units > SLOTS_PER_HALF / 4u) return -2;
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
         if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nw == n && e->vh == vh) {
@@ -896,52 +1008,8 @@ static int get_window(u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
     return i >= 0xFFFFFFFEu ? -1 : (int)i;
 }
 
-/* Page entries hold a range of 32-row bands. Requests that no single entry covers used to allocate their own range,
- * so a page used in a frame with bands 0-1, 1-1, 1-2, 2-3, 3-3, ... ended up with overlapping entries of up to twice
- * the units of the page's real extent (61 of the 64 units in the forest, and the late polygons of the frame -- the HUD
- * sprites -- found no free group and were dropped on alternate frames). A new entry now takes the hull of the request
- * and every recent entry of the same page, and a lookup picks the widest entry that covers the request, so the
- * overlapping fragments stop being touched and age out. */
-#define PAGE_HULL_FRAMES 8u
-#ifndef NDS_TEX_CONSOLIDATE
-#define NDS_TEX_CONSOLIDATE 1
-#endif
-
-/* Cold path, kept out of ITCM (inlined into ntex_bind it cost ~1.9 fps in the corridor even when never taken). A page in
- * use as several overlapping band ranges (each request hits its own fragment, so no hull is ever made and the fragments
- * hold up to 1.5x the units of the page's extent: 63 units for a 41-unit busy ruin frame, and the late polygons -- Mega
- * Man, the HUD, dialogue glyphs -- were dropped) gets one entry for the hull of its entries of the last
- * PAGE_HULL_FRAMES frames; later requests pick it as the widest cover and the fragments age out. Only runs within 120
- * frames of a real drop. */
-static __attribute__((noinline)) int page_consolidate(u32 hit, u8 cx, u8 cy, u8 tp, u8 nw, u16 clut, u8 remap, u32 rows_units, u32 gen,
-                                                      u8 *got_vh) {
+static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u8 vh_orig, u16 clut, u8 remap, u8 *got_vh) {
     TexSlot *ts = s_ts[s_back];
-    u32 clo = (u32)(ts[hit].vh >> 3), chi = (u32)(ts[hit].vh & 7u), cn = 0, i, best;
-    for (i = 0; i < SLOTS_PER_HALF; i++) {
-        TexSlot *e = &ts[i];
-        if (!e->valid || !e->head || e->cx != cx || e->cy != cy || e->tp != tp || e->nw != nw) continue;
-        if (e->remap != remap) continue;
-        if ((tp == 3u || remap) && e->clut != clut) continue;
-        if (s_frame - e->frame > PAGE_HULL_FRAMES) continue;
-        if ((u32)(e->vh >> 3) < clo) clo = (u32)(e->vh >> 3);
-        if ((u32)(e->vh & 7u) > chi) chi = (u32)(e->vh & 7u);
-        cn++;
-    }
-    ts[hit].cons_frame = s_frame;
-    if (cn < 2u || ((u32)(ts[hit].vh >> 3) == clo && (u32)(ts[hit].vh & 7u) == chi)) return -1;
-    best = alloc_units(rows_units * (chi - clo + 1u), cx, cy, tp, nw, (u8)((clo << 3) | chi), clut, remap, gen);
-    if (best >= 0xFFFFFFFEu) {
-        s_frame_tex_overflow--;
-        return -1;
-    }
-    ts[best].cons_frame = s_frame;
-    *got_vh = (u8)((clo << 3) | chi);
-    return (int)best;
-}
-
-static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 remap, u8 *got_vh) {
-    TexSlot *ts = s_ts[s_back];
-    /* n: 4bpp 1, 8bpp 1/2, 15bpp regions wide */
     const u8 nw = n;
     const u32 rows_units = tp == 0u ? 1u : tp == 3u ? 2u : (u32)n;
     u32 units;
@@ -949,7 +1017,16 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 remap, u8 *go
             : remap      ? (page_gen(cx, cy, n) + clut_gen(clut, tp == 1u ? 256u : 16u) * 7u)
                          : page_gen(cx, cy, n);
     u32 i, best, hit = 0xFFFFFFFFu, hit_units = 0;
-    u32 lo = (u32)(vh >> 3), hi = (u32)(vh & 7u);
+    u32 lo = (u32)(vh_orig >> 3), hi = (u32)(vh_orig & 7u);
+    int has_live_overlap = 0;
+
+    if (tp < 2u) {
+        u8 m = hull_recent_mask(cx, cy, tp);
+        if (m) mask_cluster(m, lo, hi, &lo, &hi);
+    } else {
+        lo = (u32)(vh >> 3);
+        hi = (u32)(vh & 7u);
+    }
 
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
@@ -959,20 +1036,20 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 remap, u8 *go
         if ((tp == 3u || remap) && e->clut != clut) {
             continue;
         }
-        if (e->nw == nw && (e->vh >> 3) <= (vh >> 3) && (e->vh & 7u) >= (vh & 7u)) {
+        if (e->nw == nw && (e->vh >> 3) <= (vh_orig >> 3) && (e->vh & 7u) >= (vh_orig & 7u)) {
             if (hit == 0xFFFFFFFFu || e->nslots > hit_units) {
                 hit = i;
                 hit_units = e->nslots;
             }
         }
-        if (e->nw == nw && e->frame != s_frame && s_frame - e->frame <= PAGE_HULL_FRAMES) {
-            if ((u32)(e->vh >> 3) < lo) lo = (u32)(e->vh >> 3);
-            if ((u32)(e->vh & 7u) > hi) hi = (u32)(e->vh & 7u);
+        if (e->nw == nw && e->frame == s_frame) {
+            u32 elo = (u32)(e->vh >> 3), ehi = (u32)(e->vh & 7u);
+            if (elo <= hi && ehi >= lo) has_live_overlap = 1;
         }
     }
-    if (NDS_TEX_CONSOLIDATE && hit != 0xFFFFFFFFu && s_frame - s_last_over_frame < 120u && ts[hit].cons_frame != s_frame) {
-        int c = page_consolidate(hit, cx, cy, tp, nw, clut, remap, rows_units, gen, got_vh);
-        if (c >= 0) return c;
+    if (has_live_overlap) {
+        lo = (u32)(vh_orig >> 3);
+        hi = (u32)(vh_orig & 7u);
     }
     if (hit != 0xFFFFFFFFu) {
         TexSlot *e = &ts[hit];
@@ -986,22 +1063,18 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 remap, u8 *go
         return (int)hit;
     }
     {
-        const u8 req = vh;
         vh = (u8)((lo << 3) | hi);
         units = rows_units * (hi - lo + 1u);
         best = alloc_units(units, cx, cy, tp, nw, vh, clut, remap, gen);
-        if (best >= 0xFFFFFFFEu && vh != req) {
-            /* no free group for the hull: the request alone may still fit */
+        if (best >= 0xFFFFFFFEu && vh != vh_orig) {
             s_frame_tex_overflow--;
-            vh = req;
-            units = rows_units * ((u32)(req & 7u) - (u32)(req >> 3) + 1u);
+            vh = vh_orig;
+            units = rows_units * ((u32)(vh_orig & 7u) - (u32)(vh_orig >> 3) + 1u);
             best = alloc_units(units, cx, cy, tp, nw, vh, clut, remap, gen);
         }
     }
     if (best >= 0xFFFFFFFEu) {
-        if (best == 0xFFFFFFFFu) {
-            s_last_over_frame = s_frame;   /* only a genuine full-pool drop arms reserve/consolidate */
-        }
+        if (best == 0xFFFFFFFFu) s_last_over_frame = s_frame;
         return -1;
     }
     *got_vh = vh;
@@ -1204,7 +1277,7 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
     u32 key;
     int slot, pal = 0;
     u8 t0 = 0;
-    u8 vh = (u8)(((vmin / BAND_ROWS) << 3) | (vmax / BAND_ROWS)), got_vh = 7u;
+    u8 vh_orig = (u8)(((vmin / BAND_ROWS) << 3) | (vmax / BAND_ROWS)), vh = vh_orig, got_vh = 7u;
     u32 tex;
 
     if (tp == 3u) {
@@ -1234,8 +1307,9 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
         vh = (u8)((lo << 3) | hi);
     }
 #endif
+    if (tp < 2u) hull_record(cx, cy, tp, vh_orig);
     n = tp == 0u ? 1u : tp == 1u ? (umax < 128u ? 1u : 2u) : tp == 3u ? 2u : (umax < 64u ? 1u : umax < 128u ? 2u : 4u);
-    key = ((u32)cx) | ((u32)cy << 4) | ((u32)tp << 5) | ((u32)n << 7) | ((u32)vh << 10) | ((tp != 2u ? (u32)clut : 0u) << 16);
+    key = ((u32)cx) | ((u32)cy << 4) | ((u32)tp << 5) | ((u32)n << 7) | ((u32)vh_orig << 10) | ((tp != 2u ? (u32)clut : 0u) << 16);
     if (key == s_lb_key && s_lb_gen == s_global_gen && s_lb_frame == s_frame) {
         *voff = s_lb_voff;
         *semi = s_lb_semi;
@@ -1266,7 +1340,7 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
             n = 1u;
         }
     }
-    slot = get_page(cx, cy, tp, n, vh, clut, (u8)((tp < 2u && (t0 & 4u)) ? 1u : 0u), &got_vh);
+    slot = get_page(cx, cy, tp, n, vh, vh_orig, clut, (u8)((tp < 2u && (t0 & 4u)) ? 1u : 0u), &got_vh);
     if (slot < 0) {
         return 0;
     }
@@ -1356,6 +1430,7 @@ void ntex_after_flush(void) {
     s_back ^= 1;
     s_frame++;
     s_lb_key = 0xFFFFFFFFu;
+    preframe_defrag();
 }
 
 void ntex_get_stats(NdsTexStats *out) {
