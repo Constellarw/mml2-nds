@@ -1,0 +1,32 @@
+# Build artifacts
+build/
+dist/
+*.o
+*.a
+*.elf
+*.nds
+*.dsl
+*.fix
+*.map
+
+# Never commit retail game data or saves
+*.bin
+*.BIN
+*.cue
+*.CUE
+*.chd
+*.CHD
+*.img
+*.IMG
+*.iso
+*.ISO
+*.pak
+*.PAK
+*.mcd
+*.MCD
+*.mcr
+*.MCR
+*.sav
+*.SAV
+__pycache__/
+*.pyc
