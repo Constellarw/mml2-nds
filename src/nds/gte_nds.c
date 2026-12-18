@@ -222,13 +222,14 @@ ITCM_CODE void GeometryAverageDepth4(void) {
 }
 
 ITCM_CODE void GeometryTransform(int vector, int translate, int shift) {
-    const int16_t *in = (vector == 3) ? &g_geometry.ir[1] : g_geometry.v[vector];
+    const int16_t *src = (vector == 3) ? &g_geometry.ir[1] : g_geometry.v[vector];
+    const int16_t in0 = src[0], in1 = src[1], in2 = src[2];
     g_geometry.flag = 0;
     for (int i = 0; i < 3; i++) {
         int64_t sum = translate ? ((int64_t)g_geometry.tr[i] << 12) : 0;
-        sum = mac44(i + 1, sum + (int64_t)g_geometry.rt[i][0] * in[0]);
-        sum = mac44(i + 1, sum + (int64_t)g_geometry.rt[i][1] * in[1]);
-        sum = mac44(i + 1, sum + (int64_t)g_geometry.rt[i][2] * in[2]);
+        sum = mac44(i + 1, sum + (int64_t)g_geometry.rt[i][0] * in0);
+        sum = mac44(i + 1, sum + (int64_t)g_geometry.rt[i][1] * in1);
+        sum = mac44(i + 1, sum + (int64_t)g_geometry.rt[i][2] * in2);
         set_mac(i + 1, sum, shift);
         set_ir(i + 1, g_geometry.mac[i + 1]);
     }

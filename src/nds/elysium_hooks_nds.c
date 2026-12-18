@@ -238,9 +238,9 @@ void FIWeatherParticleStarted(void) {}
 uint8_t g_englishVersion = 1;
 int g_screenExtraWidth = 0;
 int g_mapViewCameraMove = 0;
-int g_mapViewEdgeAngle = 0;
-int g_mapViewMargin256 = 0;
-int g_mapViewSlope = 0;
+int g_mapViewEdgeAngle = 0x100;
+int g_mapViewMargin256 = 256;
+int g_mapViewSlope = 0x6A;
 int WidenMapView(int x) { return x; }
 void CopyScreenPoint(void *dst, const void *src) { if (dst && src) *(uint32_t *)dst = *(const uint32_t *)src; }
 void CopyScreenPoints(void *dst, const void *src, int n) {

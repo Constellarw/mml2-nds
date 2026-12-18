@@ -578,7 +578,7 @@ void nds_disc_tick_stream(void) {
     int decoded = 0;
     static uint8_t s_raw_sec[RAW_SECTOR_BYTES];
 
-    while (!s_xa_eof && nds_spu_xa_buffered() < k_target_buf && decoded < 1 && scanned < 16) {
+    while (!s_xa_eof && nds_spu_xa_buffered() < k_target_buf && decoded < 2 && scanned < 16) {
         if (s_xa_cur_lba > s_xa_end_lba) {
             s_xa_eof = 1;
             break;

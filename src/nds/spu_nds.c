@@ -31,7 +31,7 @@
 
 #define VOICE_CHANNELS  8              /* DS channels 0..13 for SPU voices; 14..15 for XA */
 #define RING            1024u            /* samples per voice ring (14 * 512 * 2 = 14 KB) */
-#define TICK_HZ         60u
+#define TICK_HZ         200u
 #define XA_RING         4096u           /* per-side XA ring (2 * 4096 * 2 = 16 KB; 433 ms mono @ 18.9 kHz) */
 #define XA_LEAD         1800u           /* ~95 ms pre-buffer before starting XA channels */
 #define XA_REFILL       1024u
@@ -482,7 +482,7 @@ static void spu_tick_irq(void) {
             DC_FlushRange(s_xa, sizeof(s_xa));
             s_xa_w = s_xa_r + fill_n;
             s_xa_idle++;
-            if (s_xa_idle > 2u) { /* >100 ms idle -> stop channels */
+            if (s_xa_idle > TICK_HZ) { /* >1 s idle -> stop channels */
                 soundKill(VOICE_CHANNELS);
                 soundKill(VOICE_CHANNELS + 1);
                 s_xa_on = 0;

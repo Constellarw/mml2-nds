@@ -28,7 +28,7 @@ void ViewDistanceFrameStart(void) {}
 int ViewDistance(int distance) { return distance; }
 int DetailDistance(int distance) { return distance; }
 int ModelTestDistance(int distance) { return distance; }
-int ModelSideTest(int x, int offset, int span) { (void)x; (void)offset; (void)span; return 0; }
+int ModelSideTest(int x, int offset, int span) { return (uint16_t)(x + offset) <= (uint16_t)span; }
 int UseFullView(void) { return 0; }
 void UseGameView(void) {}
 int KeepModelMatrix(const struct Model *model) { (void)model; return 0; }

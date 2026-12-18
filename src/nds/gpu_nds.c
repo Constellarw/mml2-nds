@@ -289,7 +289,7 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
         }
 
         int16_t z = next_poly_z();
-        uint32_t pid = is_semi ? (1u + (s_semi_id++ % 61u)) : 0u;
+        uint32_t pid = !is_semi ? 0u : (!is_tex && !is_quad ? 62u : (1u + (s_semi_id++ % 60u)));
         GFX_POLY_FORMAT = poly_alpha | POLY_CULL_NONE | POLY_ID(pid) |
                           POLY_DEPTH_TEST_LESS | POLY_MODULATION;
 
