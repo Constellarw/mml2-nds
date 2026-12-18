@@ -9,6 +9,7 @@
 #include "game_globals.h"
 #include "game_macros.h"
 #include "main_disc.h"
+#include "main_disc_segment.h"
 #include "main_disc_buffers.h"
 #include "main_disc_image_header.h"
 #include "main_disc_queue_dispatch.h"
@@ -413,10 +414,216 @@ static void load_disc_file_sectors(uint32_t file_number, uint32_t first_sector, 
     }
 }
 
+/* ---- Real Mode 2/XA ADPCM voice & stream decoder ---- */
+static const uint16_t k_voice_bank_files[20] = {
+    336, 0, 337, 344, 345, 342, 341, 0, 0, 343, 0, 338, 0, 346, 340, 339, 0, 347, 349, 348,
+};
+static const int16_t k_xa_f0[4] = { 0, 60, 115, 98 };
+static const int16_t k_xa_f1[4] = { 0,  0, -52, -55 };
+
+static uint8_t  s_xa_active = 0;
+static uint8_t  s_xa_eof = 0;
+static uint8_t  s_xa_channel = 0;
+static uint32_t s_xa_cur_lba = 0;
+static uint32_t s_xa_end_lba = 0;
+static int32_t  s_xa_prev[2] = { 0, 0 };
+static int32_t  s_xa_prev2[2] = { 0, 0 };
+static int      s_xa_fade = 0;
+static int      s_xa_vol = 120;
+static int      s_fallback_ticks = 0;
+
+static int read_raw_sector(uint32_t lba, uint8_t out2352[RAW_SECTOR_BYTES]) {
+    if (!s_disc_fp) return -1;
+    int32_t adj = (int32_t)lba + s_lba_bias;
+    if (adj < 0) return -1;
+    uint64_t off = (uint64_t)(uint32_t)adj * RAW_SECTOR_BYTES;
+    if (fseek(s_disc_fp, (long)off, SEEK_SET) != 0) return -1;
+    return (fread(out2352, 1, RAW_SECTOR_BYTES, s_disc_fp) == RAW_SECTOR_BYTES) ? 0 : -1;
+}
+
+static inline int16_t xa_sat16(int32_t v) {
+    if (v < -32768) return -32768;
+    if (v >  32767) return  32767;
+    return (int16_t)v;
+}
+
+static void decode_xa_sector_4bit(const uint8_t raw[RAW_SECTOR_BYTES], int stereo, uint32_t rate) {
+    int16_t grp_pcm[224]; /* 224 mono samples or 112 stereo pairs */
+    for (int g = 0; g < 18; g++) {
+        const uint8_t *grp = raw + 24 + g * 128;
+        if (!stereo) {
+            int32_t p1 = s_xa_prev[0], p2 = s_xa_prev2[0];
+            int16_t *out = grp_pcm;
+            for (int u = 0; u < 8; u++) {
+                uint8_t hdr = grp[4 + u];
+                uint8_t shift = hdr & 0x0Fu;
+                if (shift > 12u) shift = 9u;
+                uint8_t filt = (hdr >> 4) & 3u;
+                int32_t f0 = k_xa_f0[filt], f1 = k_xa_f1[filt];
+                const uint8_t *d = grp + 16 + (u >> 1);
+                int hi = u & 1;
+                for (int s = 0; s < 28; s++) {
+                    uint8_t b = d[s * 4];
+                    uint8_t nib = hi ? (b >> 4) : (b & 0x0Fu);
+                    int32_t samp = (int32_t)(int16_t)((uint16_t)nib << 12) >> shift;
+                    int32_t v = samp + ((p1 * f0 + p2 * f1 + 32) >> 6);
+                    int16_t c = xa_sat16(v);
+                    p2 = p1; p1 = c;
+                    *out++ = c;
+                }
+            }
+            s_xa_prev[0] = p1; s_xa_prev2[0] = p2;
+            nds_spu_xa_push(grp_pcm, 1, 224u, rate);
+        } else {
+            int32_t lp1 = s_xa_prev[0], lp2 = s_xa_prev2[0];
+            int32_t rp1 = s_xa_prev[1], rp2 = s_xa_prev2[1];
+            int16_t *out = grp_pcm;
+            for (int pair = 0; pair < 4; pair++) {
+                int ul = pair * 2, ur = ul + 1;
+                uint8_t hl = grp[4 + ul], hr = grp[4 + ur];
+                uint8_t sl = hl & 0x0Fu; if (sl > 12u) sl = 9u;
+                uint8_t sr = hr & 0x0Fu; if (sr > 12u) sr = 9u;
+                int32_t lf0 = k_xa_f0[(hl >> 4) & 3u], lf1 = k_xa_f1[(hl >> 4) & 3u];
+                int32_t rf0 = k_xa_f0[(hr >> 4) & 3u], rf1 = k_xa_f1[(hr >> 4) & 3u];
+                const uint8_t *d = grp + 16 + pair;
+                for (int s = 0; s < 28; s++) {
+                    uint8_t b = d[s * 4];
+                    int32_t ls = (int32_t)(int16_t)((uint16_t)(b & 0x0Fu) << 12) >> sl;
+                    int32_t rs = (int32_t)(int16_t)((uint16_t)(b >> 4)    << 12) >> sr;
+                    int16_t lc = xa_sat16(ls + ((lp1 * lf0 + lp2 * lf1 + 32) >> 6));
+                    int16_t rc = xa_sat16(rs + ((rp1 * rf0 + rp2 * rf1 + 32) >> 6));
+                    lp2 = lp1; lp1 = lc;
+                    rp2 = rp1; rp1 = rc;
+                    *out++ = lc;
+                    *out++ = rc;
+                }
+            }
+            s_xa_prev[0] = lp1; s_xa_prev2[0] = lp2;
+            s_xa_prev[1] = rp1; s_xa_prev2[1] = rp2;
+            nds_spu_xa_push(grp_pcm, 2, 112u, rate);
+        }
+    }
+    g_nds_xa_sectors++;
+}
+
+static void xa_start_clip(int clip_and_vol) {
+    nds_spu_xa_stop();
+    s_xa_active = 0;
+    s_xa_eof = 0;
+    s_xa_fade = 0;
+    s_fallback_ticks = 0;
+
+    const MainDiscSegment *seg = GetDiscSegment((uint32_t)(clip_and_vol & 0xFFFF));
+    if (!seg || seg->fileBankIndex >= 20) {
+        g_discVoicePlaybackFlags |= 1;
+        s_fallback_ticks = 60;
+        return;
+    }
+    uint16_t file_idx = k_voice_bank_files[seg->fileBankIndex];
+    DiscFileRecord *rec = file_idx ? GetDiscFileRecord(g_discFileTableIndex, file_idx) : NULL;
+    if (!rec || rec->sizeBytes == 0) {
+        g_discVoicePlaybackFlags |= 1;
+        s_fallback_ticks = 60;
+        return;
+    }
+
+    uint32_t base = rec->sector;
+    uint32_t off_start = ((uint32_t)seg->sectorOffsetHigh << 16) | seg->sectorOffsetLow;
+    uint32_t off_end   = ((uint32_t)seg->stream.bytes.sectorEndOffsetHigh << 16) | seg->stream.bytes.sectorEndOffsetLow;
+    s_xa_cur_lba = base + off_start;
+    s_xa_end_lba = base + off_end;
+    s_xa_channel = seg->stream.bytes.flags & 0x1Fu;
+    s_xa_prev[0] = s_xa_prev[1] = 0;
+    s_xa_prev2[0] = s_xa_prev2[1] = 0;
+
+    int vol = (clip_and_vol >> 16) + 100;
+    if (vol < 20) vol = 100;
+    if (vol > 127) vol = 127;
+    s_xa_vol = vol;
+    nds_spu_xa_set_volume(s_xa_vol);
+
+    s_xa_active = 1;
+    g_discVoicePlaybackFlags |= 1;
+}
+
+static void xa_stop_all(void) {
+    s_xa_active = 0;
+    s_xa_eof = 0;
+    s_xa_fade = 0;
+    s_fallback_ticks = 0;
+    nds_spu_xa_stop();
+    g_discVoicePlaybackFlags = 0;
+}
+
+void nds_disc_tick_stream(void) {
+    if (s_fallback_ticks > 0) {
+        if (--s_fallback_ticks == 0) g_discVoicePlaybackFlags = 0;
+        return;
+    }
+    if (!s_xa_active) return;
+
+    if (s_xa_fade > 0) {
+        s_xa_vol -= s_xa_fade;
+        if (s_xa_vol <= 0) {
+            xa_stop_all();
+            return;
+        }
+        nds_spu_xa_set_volume(s_xa_vol);
+    }
+
+    /* Keep ~150 ms buffered ahead; skip non-matching interleaved channels with 24-byte header peek,
+     * decode at most 1 XA audio sector per frame (213 ms mono / 53-107 ms stereo) to protect 30 fps */
+    const uint32_t k_target_buf = 2800u;
+    int scanned = 0;
+    int decoded = 0;
+    static uint8_t s_raw_sec[RAW_SECTOR_BYTES];
+
+    while (!s_xa_eof && nds_spu_xa_buffered() < k_target_buf && decoded < 1 && scanned < 16) {
+        if (s_xa_cur_lba > s_xa_end_lba) {
+            s_xa_eof = 1;
+            break;
+        }
+        uint32_t lba = s_xa_cur_lba++;
+        int32_t adj = (int32_t)lba + s_lba_bias;
+        if (!s_disc_fp || adj < 0) { s_xa_eof = 1; break; }
+        uint64_t off = (uint64_t)(uint32_t)adj * RAW_SECTOR_BYTES;
+        if (fseek(s_disc_fp, (long)off, SEEK_SET) != 0 || fread(s_raw_sec, 1, 24, s_disc_fp) != 24) {
+            s_xa_eof = 1;
+            break;
+        }
+        scanned++;
+        uint8_t sub_ch   = s_raw_sec[17];
+        uint8_t submode  = s_raw_sec[18];
+        uint8_t coding   = s_raw_sec[19];
+        if ((submode & 0x24u) == 0x24u && sub_ch == s_xa_channel) {
+            if (fread(s_raw_sec + 24, 1, RAW_SECTOR_BYTES - 24, s_disc_fp) != RAW_SECTOR_BYTES - 24) {
+                s_xa_eof = 1;
+                break;
+            }
+            if ((coding & 0x30u) == 0u) { /* 4-bit ADPCM */
+                int stereo = ((coding & 0x03u) == 1u) ? 1 : 0;
+                uint32_t rate = ((coding & 0x0Cu) == 4u) ? 18900u : 37800u;
+                decode_xa_sector_4bit(s_raw_sec, stereo, rate);
+                decoded++;
+            }
+            if (submode & 0x81u) { /* EOF or EOR */
+                s_xa_eof = 1;
+                break;
+            }
+        }
+    }
+
+    if (s_xa_eof) {
+        if (nds_spu_xa_buffered() == 0) {
+            xa_stop_all();
+        } else if (++s_xa_eof > 30) {
+            xa_stop_all();
+        }
+    }
+}
+
 /* ---- Elysium high-level disc request queue ---- */
 enum { REQ_FILE = 1, REQ_SOUND = 2, REQ_PAUSE = 3, REQ_STREAM = 4 };
-static int s_stream_ticks = 0;
-void nds_disc_tick_stream(void) { if (s_stream_ticks > 0 && --s_stream_ticks == 0) g_discVoicePlaybackFlags = 0; }
 typedef struct {
     uint8_t kind;
     uint32_t number;
@@ -444,9 +651,9 @@ void ClearDiscRequestQueue(void) {
 }
 
 void ShiftDiscRequestQueue(void) {}
-int PauseDisc(void) { g_discVoicePlaybackFlags = 0; s_stream_ticks = 0; return 0; }
+int PauseDisc(void) { xa_stop_all(); return 0; }
 void PauseCurrentStream(void) { DiscReq r = { REQ_PAUSE, 0, 0, 0 }; enqueue(r); }
-void BeginCurrentStreamFade(uint32_t v) { (void)v; if (s_stream_ticks > 2) s_stream_ticks = 2; }
+void BeginCurrentStreamFade(uint32_t v) { (void)v; if (s_xa_active) s_xa_fade = 10; }
 void QueueDiscSeek(uint32_t s) { (void)s; }
 void QueueDiscSeekFromSector(uint32_t a, uint32_t b) { (void)a; (void)b; }
 void QueueMissingDiscFileRequest(void) {}
@@ -455,7 +662,7 @@ void QueueVoiceClipSeek(uint32_t c) { (void)c; }
 void SetPendingVoiceClipSeek(int c) { (void)c; }
 void QueueDiscVoiceClip(int v) { DiscReq r = { REQ_STREAM, (uint32_t)v, 0, 0 }; enqueue(r); }
 void PlayVoiceClip(unsigned int c) { QueueDiscVoiceClip((int)c); }
-void QueueAudioStream(int idx) { DiscReq r = { REQ_STREAM, (uint32_t)idx, 0, 0 }; enqueue(r); }
+void QueueAudioStream(int idx) { (void)idx; }
 void ReadAudioStreamSectors(struct DiscReadState *a, AudioStreamState *b) { (void)a; (void)b; }
 
 void QueueDiscFile(uint32_t file_number) {
@@ -480,12 +687,10 @@ void ProcessPendingDatLoads(void) {
         } else if (s_queue[i].kind == REQ_SOUND) {
             PlaySoundAlways((int)s_queue[i].number);
         } else if (s_queue[i].kind == REQ_PAUSE) {
-            g_discVoicePlaybackFlags = 0;
-            s_stream_ticks = 0;
+            xa_stop_all();
         } else if (s_queue[i].kind == REQ_STREAM) {
-            g_discVoicePlaybackFlags |= 1;
             g_discRequestFlags &= ~2;
-            s_stream_ticks = 120;
+            xa_start_clip((int)s_queue[i].number);
         }
     }
     if (s_waiting > 0) {

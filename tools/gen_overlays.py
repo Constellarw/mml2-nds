@@ -25,17 +25,7 @@ from pathlib import Path
 
 # 83 files excluded by Elysium's CMakeLists.txt (replaced by platform layer)
 GAME_CODE_LEFT_OUT = {
-    "src/audio/audio_note_events.c",
-    "src/audio/audio_sequence_apply.c",
-    "src/audio/audio_sequence_apply_data.c",
-    "src/audio/audio_sequence_commands.c",
-    "src/audio/audio_sequence_events.c",
-    "src/audio/audio_sequence_levels.c",
-    "src/audio/audio_sequence_lookup.c",
-    "src/audio/audio_sequence_meta.c",
-    "src/audio/audio_stream_start.c",
     "src/audio/audio_timer.c",
-    "src/audio/other_data.c",
     "src/entity/effects/pl00r01_projectiles.c",
     "src/entity/effects/pl00r01_projectiles_data.c",
     "src/main/audio_stream_2.c",

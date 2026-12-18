@@ -125,6 +125,7 @@ void mml2_game_frame(void) {
     nds_disc_tick_stream();
     CommitDirtyVramStagingRows();
     UpdateAudioSequenceEngine();
+    nds_spu_tick();
     UpdateVibration();
     uint32_t t1 = prof_now();
     UpdateMessageSystem();
@@ -167,6 +168,7 @@ int main(void) {
     int nitro_ok = nitroFSInit(NULL);
     printf("FAT: %s  NitroFS: %s\n", fat_ok ? "OK" : "NO", nitro_ok ? "OK" : "NO");
 
+    cpuStartTiming(2);
     nds_gpu_init();
     nds_spu_init();
     nds_pad_init();
@@ -222,13 +224,13 @@ int main(void) {
                    (unsigned)g_nds_last_polys,
                    (unsigned)(fps10 / 10u), (unsigned)(fps10 % 10u));
             printf("Fl:%08lX Ev:%u/%u/%u F:%u\n", (unsigned long)g_mainFlowStateAll, (unsigned)g_eventScene.phase, (unsigned)g_eventScene.step, (unsigned)g_eventScene.cueTime, (unsigned)g_screenFadeLevel);
-            uint32_t dli = g_nds_loadimg_calls - last_li; last_li = g_nds_loadimg_calls;
-            uint32_t dpx = g_nds_loadimg_px - last_px; last_px = g_nds_loadimg_px;
+            (void)last_li;
+            (void)last_px;
             printf("P:%04X X:%d Z:%d L:%X D:%u/%u/%u\n", (unsigned)g_controller0.held, (int)g_player.position.components.x.parts.units, (int)g_player.position.components.z.parts.units, (unsigned)g_player.controlLock, (unsigned)g_dialogueEvent.active, (unsigned)g_dialogueEvent.state, (unsigned)g_dialogueEvent.phase);
             uint32_t n = df ? df : 1u;
             printf("M0:%X op:%u sc:%02X/%02X/%02X \n", (unsigned)GetMessageBoxStatus(0), (unsigned)g_messageBoxes[0].openPhase, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[0] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[1] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[2] : 0xFFu);
             printf("T c:%lu m:%lu p:%lu d:%lu w:%lu  \n", (unsigned long)(s_prof_coop/n), (unsigned long)(s_prof_msg/n), (unsigned long)(s_prof_pal/n), (unsigned long)(s_prof_draw/n), (unsigned long)(s_prof_pres/n));
-            printf("VF:%04X LI:%lu O:%lu   \n", (unsigned)g_discVoicePlaybackFlags, (unsigned long)dli, (unsigned long)dovl);
+            printf("VF:%X K:%lu P:%lu X:%lu O:%lu \n", (unsigned)g_discVoicePlaybackFlags, (unsigned long)g_nds_spu_kon, (unsigned long)g_nds_spu_pages, (unsigned long)g_nds_xa_sectors, (unsigned long)dovl);
             s_prof_coop = s_prof_msg = s_prof_pal = s_prof_draw = s_prof_pres = 0;
         }
     }

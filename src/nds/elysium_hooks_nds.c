@@ -118,7 +118,7 @@ int DrawWipeRingUI(void) { return 0; }
 void HookFoggedMapPackets(void) {}
 void SDL_Log(const char *fmt, ...) { (void)fmt; }
 uint32_t StoredScreenPoint(const void *src) { return src ? *(const uint32_t *)src : 0u; }
-void StoreSoundSamples(const void *d, uint32_t sz, uint32_t addr) { (void)d;(void)sz;(void)addr; }
+/* StoreSoundSamples(uint32_t address, const void *samples, uint32_t bytes) is implemented in spu_nds.c */
 void MixerMuffleVoice(void) {}
 void MixerNote(void) {}
 void MixerReleaseSpareVoice(void) {}

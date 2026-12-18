@@ -25,11 +25,21 @@ void nds_pad_poll(void);
 void nds_spu_init(void);
 void nds_spu_tick(void);
 
+/* XA audio ring player (DS channels 14 & 15) */
+void nds_spu_xa_push(const int16_t *pcm, int channels, uint32_t frames, uint32_t rate);
+void nds_spu_xa_stop(void);
+uint32_t nds_spu_xa_buffered(void);
+void nds_spu_xa_set_volume(int vol_percent);
+
+extern uint32_t g_nds_spu_kon;
+extern uint32_t g_nds_spu_pages;
+extern uint32_t g_nds_xa_sectors;
+
 void nds_card_init(void);
 
 void nds_coro_init(void);
 
-/* Game entry points (from src/nds/game_loop_nds.c) */
+/* Game entry points (from src/nds/main_nds.c) */
 void mml2_game_start(void);
 void mml2_game_frame(void);
 
