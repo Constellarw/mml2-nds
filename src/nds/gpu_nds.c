@@ -277,9 +277,22 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
         if (is_semi && tex_alpha) {
             uint32_t abr = ((uint32_t)tpage >> 5) & 3u;
             if (abr == 2u) {
-                for (int v = 0; v < nverts; v++) { r[v] = 0; g[v] = 0; b[v] = 0; }
+                uint32_t sum = 0;
+                for (int v = 0; v < nverts; v++) {
+                    uint32_t m = r[v] > g[v] ? r[v] : g[v];
+                    if (b[v] > m) m = b[v];
+                    sum += m;
+                    r[v] = 0; g[v] = 0; b[v] = 0;
+                }
+                uint32_t avg = sum / (uint32_t)nverts;
+                if (avg < 8u) return;
+                uint32_t a = (avg * 18u + 127u) >> 8;
+                if (a < 1u) a = 1u;
+                if (a > 18u) a = 18u;
+                poly_alpha = POLY_ALPHA(a);
+            } else {
+                poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
             }
-            poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
         } else if (is_semi) {
             uint32_t abr = ((uint32_t)tpage >> 5) & 3u;
             if (abr == 1u) {
@@ -381,8 +394,18 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
 
         if (is_semi && tex_alpha) {
             uint32_t abr = ((uint32_t)s_cur_tpage >> 5) & 3u;
-            if (abr == 2u) { cr = cg = cb = 0; }
-            poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
+            if (abr == 2u) {
+                uint32_t m = cr > cg ? cr : cg;
+                if (cb > m) m = cb;
+                if (m < 8u) return;
+                cr = cg = cb = 0;
+                uint32_t a = (m * 18u + 127u) >> 8;
+                if (a < 1u) a = 1u;
+                if (a > 18u) a = 18u;
+                poly_alpha = POLY_ALPHA(a);
+            } else {
+                poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
+            }
         } else if (is_semi && !is_tex) {
             uint32_t abr = ((uint32_t)s_cur_tpage >> 5) & 3u;
             uint8_t maxc = cr > cg ? cr : cg;

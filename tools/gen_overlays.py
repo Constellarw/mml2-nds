@@ -315,7 +315,7 @@ def cmd_partition(args):
                 c["RESIDENT"] += 100000
         for a_hex in addr_re.findall(txt):
             c[region_of_addr(int(a_hex, 16))] += 1
-        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c", "src/scene/events/stage_53_event_62.c", "src/scene/state_runners_2.c", "src/entity/effects/stage_units.c", "src/system/empty_functions.c"):
+        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c", "src/scene/events/stage_53_event_62.c", "src/scene/state_runners_2.c", "src/entity/effects/stage_units.c", "src/system/empty_functions.c", "src/entity/objects/flutter_fire_2.c", "src/entity/objects/flutter_explosion_fire_2.c"):
             file_reg[rel] = "RESIDENT"
         else:
             file_reg[rel] = c.most_common(1)[0][0] if c else "UNKNOWN"
