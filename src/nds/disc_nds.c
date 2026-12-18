@@ -25,6 +25,9 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifndef NDS_CD_IOBUF
+#define NDS_CD_IOBUF 8192u
+#endif
 #define RAW_SECTOR_BYTES  2352u
 #define MODE2_DATA_OFFSET 24u
 #define SECTOR_DATA_BYTES 2048u
@@ -97,6 +100,9 @@ int nds_disc_init(void) {
     for (size_t i = 0; i < sizeof(kPaths) / sizeof(kPaths[0]); i++) {
         FILE *fp = fopen(kPaths[i], "rb");
         if (fp) {
+#if defined(__NDS__) && NDS_CD_IOBUF
+            (void)setvbuf(fp, NULL, _IOFBF, (size_t)NDS_CD_IOBUF);
+#endif
             /* Sanity check: verify file is at least 16 MB and has ISO9660 PVD at LBA 16 ("CD001") */
             uint8_t sec[SECTOR_DATA_BYTES];
             s_disc_fp = fp;
@@ -447,8 +453,8 @@ void QueueMissingDiscFileRequest(void) {}
 void SetPendingDiscFileSeek(int v) { (void)v; }
 void QueueVoiceClipSeek(uint32_t c) { (void)c; }
 void SetPendingVoiceClipSeek(int c) { (void)c; }
-void QueueDiscVoiceClip(int v) { (void)v; }
-void PlayVoiceClip(unsigned int c) { (void)c; }
+void QueueDiscVoiceClip(int v) { DiscReq r = { REQ_STREAM, (uint32_t)v, 0, 0 }; enqueue(r); }
+void PlayVoiceClip(unsigned int c) { QueueDiscVoiceClip((int)c); }
 void QueueAudioStream(int idx) { DiscReq r = { REQ_STREAM, (uint32_t)idx, 0, 0 }; enqueue(r); }
 void ReadAudioStreamSectors(struct DiscReadState *a, AudioStreamState *b) { (void)a; (void)b; }
 

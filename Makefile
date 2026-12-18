@@ -72,7 +72,10 @@ $(BUILD)/obj/nds/%.o: %.S
 	$(CC) $(NDS_ASFLAGS) -c $< -o $@
 
 # Hot GPU/tex path in ARM mode
-$(BUILD)/obj/nds/src/nds/gpu_nds.o $(BUILD)/obj/nds/src/nds/gpu_tex_nds.o: NDS_CFLAGS += -marm
+$(BUILD)/obj/nds/src/nds/gpu_nds.o $(BUILD)/obj/nds/src/nds/gpu_tex_nds.o $(BUILD)/obj/nds/src/nds/gte_nds.o: NDS_CFLAGS += -marm
+
+# Hot Elysium 3D math/render TUs compiled with -O2
+$(BUILD)/obj/game/src/render/model_drawing.o $(BUILD)/obj/game/src/render/player_model_drawing.o $(BUILD)/obj/port90/src/port/ps1_library/library_math.o: GAME_CFLAGS += -O2
 
 # Stage 1: compile all .o files and collect symbol table
 $(BUILD)/nm_all.txt: $(ALL_GAME_OBJS) $(PORT_OBJS) $(NDS_OBJS)

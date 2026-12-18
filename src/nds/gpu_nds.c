@@ -105,9 +105,11 @@ void nds_gpu_begin_frame(void) {
 }
 
 void nds_gpu_present_frame(void) {
+    int old_ime = enterCriticalSection();
     ntex_before_flush();
-    glFlush(GL_TRANS_MANUALSORT);
+    glFlush(0);
     ntex_flush_issued();
+    leaveCriticalSection(old_ime);
     swiWaitForVBlank();
     ntex_after_flush();
 }
@@ -117,7 +119,20 @@ void nds_gpu_upload_rect(int x, int y, int w, int h, const uint16_t *pixels) {
     if (w <= 0 || h <= 0 || !pixels) return;
     ntex_load_begin((u16)x, (u16)y, (u16)w, (u16)h);
     uint32_t words = ((uint32_t)w * (uint32_t)h + 1u) >> 1;
-    ntex_load_feed((const u32 *)pixels, words);
+    if (((uintptr_t)pixels & 3u) == 0u) {
+        ntex_load_feed((const u32 *)pixels, words);
+    } else {
+        uint32_t tmp[64];
+        const uint8_t *src = (const uint8_t *)pixels;
+        uint32_t rem = words;
+        while (rem > 0u) {
+            uint32_t n = rem > 64u ? 64u : rem;
+            memcpy(tmp, src, n * 4u);
+            ntex_load_feed(tmp, n);
+            src += n * 4u;
+            rem -= n;
+        }
+    }
     ntex_load_cancel();
 }
 

@@ -127,7 +127,7 @@ PORT_C_SOURCES_90 = [
     "src/port/game_platform/screens/save_list.c",
     "src/port/game_platform/text/disc_text.c",
     "src/port/ps1_library/angles.c",
-    "src/port/ps1_library/geometry_math.c",
+    # Replaced by integer-only ITCM/DTCM src/nds/gte_nds.c
     "src/port/ps1_library/geometry_settings.c",
     "src/port/ps1_library/library_math.c",
     "src/port/ps1_library/matrices.c",
@@ -289,12 +289,25 @@ def cmd_partition(args):
     # 2. Classify each game .c file by PS1 addresses & FileTable .BIN names
     file_reg = {}
     file_st_bins = collections.defaultdict(set)  # rel -> set of stage indices 0..92
+    sym_ft_stages = collections.defaultdict(set)  # sym -> set of stage indices from FileTable initializers
+    ft_entry_re = re.compile(r'"DAT/ST([0-9A-Fa-f]{2})[^"]*"')
+    ident_re = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)\b')
     addr_re = re.compile(r"0x(80[0-9A-Fa-f]{6})")
     bin_re = re.compile(r'"([A-Z0-9_/]+.BIN)"')
     st_bin_re = re.compile(r"^DAT/ST([0-9A-F]{2})")
 
     for rel in game_srcs:
         txt = (elysium / rel).read_text(encoding="utf-8", errors="ignore")
+        # Map symbols referenced inside per-stage FileTable initializers to their stage
+        for block in txt.split("};"):
+            m_st = ft_entry_re.findall(block)
+            if not m_st:
+                continue
+            st_idxs = {int(x, 16) for x in m_st if 0 <= int(x, 16) < 93}
+            if 1 <= len(st_idxs) <= 4:
+                for ident in ident_re.findall(block):
+                    if ident in sym2def:
+                        sym_ft_stages[ident] |= st_idxs
         c = collections.Counter()
         for b in bin_re.findall(txt):
             if b.startswith("DAT/ST"):
@@ -312,7 +325,7 @@ def cmd_partition(args):
                 c["RESIDENT"] += 100000
         for a_hex in addr_re.findall(txt):
             c[region_of_addr(int(a_hex, 16))] += 1
-        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c", "src/scene/events/stage_53_event_62.c"):
+        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c", "src/scene/events/stage_53_event_62.c", "src/scene/state_runners_2.c", "src/entity/effects/stage_units.c", "src/system/empty_functions.c"):
             file_reg[rel] = "RESIDENT"
         else:
             file_reg[rel] = c.most_common(1)[0][0] if c else "UNKNOWN"
@@ -460,7 +473,7 @@ def cmd_partition(args):
         d = sym2def[sym]
         reg = file_reg[d]
         if reg == "STAGE":
-            owners = set(stage_root_owner.get(sym, ())) | set(file_st_bins.get(d, ()))
+            owners = set(stage_root_owner.get(sym, ())) | set(file_st_bins.get(d, ())) | set(sym_ft_stages.get(sym, ()))
             if not owners:
                 unowned_stage_files.add(d)
 
@@ -524,7 +537,7 @@ def cmd_partition(args):
             ovl_binds[94].append((tramp_idx[sym], sym))
             ovl_sym_owners[sym].append(94)
         elif reg == "STAGE":
-            owners = set(stage_root_owner.get(sym, ())) | set(file_st_bins.get(d, ()))
+            owners = set(stage_root_owner.get(sym, ())) | set(file_st_bins.get(d, ())) | set(sym_ft_stages.get(sym, ()))
             # Symbol-level co-binding: if a per-stage *_data.c table (referencing <= 4 stages)
             # contains this STAGE trampoline alongside stage-specific functions, bind this symbol
             # into those stages too so calling it via the table never unloads the active stage.
@@ -539,10 +552,11 @@ def cmd_partition(args):
                     idx_st = int(m_st.group(1), 16)
                     if 0 <= idx_st < 93:
                         co_stages.add(idx_st)
-                for peer in game_undefs[r_dat]:
-                    pd = sym2def.get(peer)
-                    if pd and pd in stage_files_set:
-                        co_stages |= set(stage_root_owner.get(peer, ())) | set(file_st_bins.get(pd, ()))
+                if not co_stages:
+                    for peer in game_undefs[r_dat]:
+                        pd = sym2def.get(peer)
+                        if pd and pd in stage_files_set:
+                            co_stages |= set(stage_root_owner.get(peer, ())) | set(file_st_bins.get(pd, ()))
                 if 1 <= len(co_stages) <= 4:
                     owners |= co_stages
             owners = sorted(owners)
