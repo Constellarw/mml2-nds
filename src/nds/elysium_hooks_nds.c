@@ -53,9 +53,9 @@ int DrawShopListUI(const void *m) { (void)m; return 0; }
 int SubScreenUIListScroll(void) { return 0; }
 int SubScreenUIMapDrag(int *dx, int *dy) { (void)dx;(void)dy; return 0; }
 int SubScreenUIPointedChoice(int c) { (void)c; return -1; }
-int SubScreenUIPointedItem(int c) { (void)c; return -1; }
+int SubScreenUIPointedItem(int *r, int *c) { (void)r; (void)c; return 0; }
 int MessageBoxClicks(void) { return 0; }
-int MessageBoxPointedChoice(int c) { (void)c; return -1; }
+int MessageBoxPointedChoice(const void *w, int c) { (void)w; return c; }
 void MessageBoxJumped(void) {}
 void MessageBoxesJumped(void) {}
 int MessageTypingRests(const void *box) { (void)box; return 0; }

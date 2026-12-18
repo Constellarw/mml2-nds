@@ -678,7 +678,7 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
             u32 mx = c & 31u, g5 = (c >> 5) & 31u, b5 = (c >> 10) & 31u;
             if (g5 > mx) mx = g5;
             if (b5 > mx) mx = b5;
-            amap[k] = (u8)((((mx * 7u + 15u) / 31u) << 5) | k);
+            amap[k] = (u8)((((mx * 7u + 7u) / 31u) << 5) | k);
         }
         for (r = r0; r < r1; r++) {
             const u16 *t = s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + cx];

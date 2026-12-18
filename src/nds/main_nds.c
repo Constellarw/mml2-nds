@@ -88,6 +88,9 @@ static void load_palette_strips(void) {
 
 extern void nds_disc_tick_stream(void);
 extern uint32_t g_nds_last_polys;
+extern uint32_t g_nds_last_verts;
+extern uint32_t g_nds_last_tex_drops;
+extern uint32_t g_nds_last_cap_drops;
 extern uint32_t g_nds_vblanks;
 extern uint32_t g_nds_loadimg_calls;
 extern uint32_t g_nds_loadimg_px;
@@ -230,7 +233,7 @@ int main(void) {
             uint32_t n = df ? df : 1u;
             printf("M0:%X op:%u sc:%02X/%02X/%02X \n", (unsigned)GetMessageBoxStatus(0), (unsigned)g_messageBoxes[0].openPhase, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[0] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[1] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[2] : 0xFFu);
             printf("T c:%lu m:%lu p:%lu d:%lu w:%lu  \n", (unsigned long)(s_prof_coop/n), (unsigned long)(s_prof_msg/n), (unsigned long)(s_prof_pal/n), (unsigned long)(s_prof_draw/n), (unsigned long)(s_prof_pres/n));
-            printf("VF:%X K:%lu P:%lu X:%lu O:%lu \n", (unsigned)g_discVoicePlaybackFlags, (unsigned long)g_nds_spu_kon, (unsigned long)g_nds_spu_pages, (unsigned long)g_nds_xa_sectors, (unsigned long)dovl);
+            printf("VF:%X V:%4lu TD:%lu CD:%lu O:%lu \n", (unsigned)g_discVoicePlaybackFlags, (unsigned long)g_nds_last_verts, (unsigned long)g_nds_last_tex_drops, (unsigned long)g_nds_last_cap_drops, (unsigned long)dovl);
             s_prof_coop = s_prof_msg = s_prof_pal = s_prof_draw = s_prof_pres = 0;
         }
     }

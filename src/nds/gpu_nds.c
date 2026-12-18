@@ -54,6 +54,11 @@ static void (*s_vsync_cb)(void) = NULL;
 static volatile uint32_t s_vblank_count = 0;
 
 uint32_t g_nds_last_polys = 0;
+uint32_t g_nds_last_verts = 0;
+uint32_t g_nds_last_tex_drops = 0;
+uint32_t g_nds_last_cap_drops = 0;
+static uint32_t s_tex_drops = 0;
+static uint32_t s_cap_drops = 0;
 static uint32_t s_frame_num = 0;
 static int s_dbg_printed = 0;
 uint32_t g_nds_vblanks = 0;
@@ -95,8 +100,13 @@ void nds_gpu_init(void) {
 void nds_gpu_begin_frame(void) {
     s_frame_num++;
     g_nds_last_polys = s_poly_submitted;
+    g_nds_last_verts = s_vtx_submitted;
+    g_nds_last_tex_drops = s_tex_drops;
+    g_nds_last_cap_drops = s_cap_drops;
     s_poly_submitted = 0;
     s_vtx_submitted = 0;
+    s_tex_drops = 0;
+    s_cap_drops = 0;
     s_semi_id = 0;
     s_cur_tpage = 0;
     s_cur_texwin = 0;
@@ -206,6 +216,7 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
     }
 
     if (s_poly_submitted + 2u >= NDS_MAX_POLYS || s_vtx_submitted + 8u >= NDS_MAX_VERTS) {
+        s_cap_drops++;
         return;
     }
 
@@ -256,6 +267,7 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             int voff = 0, semi = 1;
             int add = is_semi && (((tpage >> 5) & 3u) != 0u);
             if (!ntex_bind(tpage, clut, umax, vmin, vmax, add, s_cur_texwin, &voff, &semi)) {
+                s_tex_drops++;
                 return;
             }
             if (voff) {
@@ -274,39 +286,39 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             GFX_TEX_FORMAT = 0;
         }
 
+        uint32_t abr_mode = ((uint32_t)tpage >> 5) & 3u;
         if (is_semi && tex_alpha) {
-            uint32_t abr = ((uint32_t)tpage >> 5) & 3u;
-            if (abr == 2u) {
+            if (abr_mode == 2u) {
                 uint32_t sum = 0;
                 for (int v = 0; v < nverts; v++) {
                     uint32_t m = r[v] > g[v] ? r[v] : g[v];
                     if (b[v] > m) m = b[v];
                     sum += m;
-                    r[v] = 0; g[v] = 0; b[v] = 0;
+                    r[v] = 76; g[v] = 76; b[v] = 88;
                 }
                 uint32_t avg = sum / (uint32_t)nverts;
                 if (avg < 8u) return;
-                uint32_t a = (avg * 18u + 127u) >> 8;
+                uint32_t a = (avg * 11u + 127u) >> 8;
                 if (a < 1u) a = 1u;
-                if (a > 18u) a = 18u;
+                if (a > 11u) a = 11u;
                 poly_alpha = POLY_ALPHA(a);
             } else {
-                poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
+                poly_alpha = (abr_mode == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
             }
         } else if (is_semi) {
-            uint32_t abr = ((uint32_t)tpage >> 5) & 3u;
-            if (abr == 1u) {
+            if (abr_mode == 1u) {
                 poly_alpha = POLY_ALPHA(10);
-            } else if (abr == 2u) {
-                for (int v = 0; v < nverts; v++) { r[v] = 0; g[v] = 0; b[v] = 0; }
-                poly_alpha = POLY_ALPHA(10);
-            } else if (abr == 3u) {
+            } else if (abr_mode == 2u) {
+                for (int v = 0; v < nverts; v++) { r[v] = 76; g[v] = 76; b[v] = 88; }
+                poly_alpha = POLY_ALPHA(8);
+            } else if (abr_mode == 3u) {
                 poly_alpha = POLY_ALPHA(6);
             }
         }
 
         int16_t z = next_poly_z();
-        uint32_t pid = !is_semi ? 0u : (!is_tex && !is_quad ? 62u : (1u + (s_semi_id++ % 60u)));
+        /* Shared POLY_ID(61) for abr==2 prevents 15+ overlapping smoke quads from stacking to opaque black on NDS GX */
+        uint32_t pid = !is_semi ? 0u : (abr_mode == 2u ? 61u : (!is_tex && !is_quad ? 62u : (1u + (s_semi_id++ % 60u))));
         GFX_POLY_FORMAT = poly_alpha | POLY_CULL_NONE | POLY_ID(pid) |
                           POLY_DEPTH_TEST_LESS | POLY_MODULATION;
 
@@ -398,10 +410,10 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
                 uint32_t m = cr > cg ? cr : cg;
                 if (cb > m) m = cb;
                 if (m < 8u) return;
-                cr = cg = cb = 0;
-                uint32_t a = (m * 18u + 127u) >> 8;
+                cr = 110; cg = 110; cb = 124;
+                uint32_t a = (m * 5u + 127u) >> 8;
                 if (a < 1u) a = 1u;
-                if (a > 18u) a = 18u;
+                if (a > 5u) a = 5u;
                 poly_alpha = POLY_ALPHA(a);
             } else {
                 poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
