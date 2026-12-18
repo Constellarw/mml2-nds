@@ -30,7 +30,7 @@
 #define DS_SPU_BUDGET   (448u * 1024u)  /* max resident SPU RAM in 4 MB DS mode (224 x 2 KiB pages) */
 
 #define VOICE_CHANNELS  14              /* DS channels 0..13 for SPU voices; 14..15 for XA */
-#define RING            512u            /* samples per voice ring (14 * 512 * 2 = 14 KB) */
+#define RING            1024u            /* samples per voice ring (14 * 512 * 2 = 14 KB) */
 #define TICK_HZ         200u
 #define XA_RING         4096u           /* per-side XA ring (2 * 4096 * 2 = 16 KB; 433 ms mono @ 18.9 kHz) */
 #define XA_LEAD         1800u           /* ~95 ms pre-buffer before starting XA channels */
@@ -47,6 +47,9 @@ enum {
 
 uint32_t g_nds_spu_kon = 0;
 uint32_t g_nds_spu_drops = 0;
+uint32_t g_nds_bgm_kon = 0, g_nds_sfx_kon = 0;
+uint32_t g_nds_bgm_maxv = 0, g_nds_bgm_maxp = 0;
+uint32_t g_nds_bgm_addr = 0, g_nds_bgm_rate = 0;
 uint32_t g_nds_spu_pages = 0;
 uint32_t g_nds_xa_sectors = 0;
 
@@ -98,7 +101,7 @@ static uint32_t s_xa_rate = 18900u;
 static uint32_t s_xa_idle = 0;
 static uint8_t  s_xa_on = 0;
 static uint8_t  s_xa_mono = 1;
-static uint8_t  s_xa_vol = 127;
+static uint8_t  s_xa_vol = 96;
 static int32_t  s_xa_half_l = 0, s_xa_half_r = 0;
 static uint8_t  s_xa_half_odd = 0;
 #define XA_LEN (s_xa_mono ? (2u * XA_RING) : XA_RING)
@@ -369,7 +372,8 @@ static void hw_levels(const Voice *v, uint8_t *vol, uint8_t *pan) {
     l = (l * vol_mag(s_main_l)) >> 15;
     r = (r * vol_mag(s_main_r)) >> 15;
     int32_t m = (l > r) ? l : r;
-    int32_t v7 = (m + 128) >> 8;
+    /* 2.5x SPU voice gain so sequenced BGM (bank vol=64..80) matches XA/SFX level on DS hardware */
+    int32_t v7 = (m * 5 + 256) >> 9;
     if (v7 > 127) v7 = 127;
     *vol = (uint8_t)v7;
     *pan = (m == 0) ? 64 : (uint8_t)(64 + ((r - l) * 63) / m);
@@ -565,6 +569,14 @@ static void key_on_voice_locked(int i, int *out_ch) {
     hw_levels(v, &v->hw_vol, &v->hw_pan);
     *out_ch = c;
     g_nds_spu_kon++;
+    if (i < 16) {
+        g_nds_bgm_kon++;
+        if (v->hw_vol > g_nds_bgm_maxv) g_nds_bgm_maxv = v->hw_vol;
+        g_nds_bgm_addr = v->start_addr;
+        g_nds_bgm_rate = v->rate;
+    } else {
+        g_nds_sfx_kon++;
+    }
 }
 
 /* ---- Public init & main-thread sequence tick ---- */

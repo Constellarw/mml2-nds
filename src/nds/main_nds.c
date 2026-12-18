@@ -145,9 +145,11 @@ void mml2_game_frame(void) {
         PutDrawEnv(&built->draw);
         DrawOTag(&built->orderingTable[7]);
     }
+    nds_spu_tick();
     uint32_t t4 = prof_now();
     g_drawBufferIndex ^= 1;
     nds_gpu_present_frame();
+    nds_spu_tick();
     uint32_t t5 = prof_now();
     s_prof_coop += t1 - t0;
     s_prof_msg  += t2 - t1;
@@ -235,7 +237,9 @@ int main(void) {
             printf("T c:%lu m:%lu p:%lu d:%lu w:%lu  \n", (unsigned long)(s_prof_coop/n), (unsigned long)(s_prof_msg/n), (unsigned long)(s_prof_pal/n), (unsigned long)(s_prof_draw/n), (unsigned long)(s_prof_pres/n));
             printf("VF:%X V:%4lu TD:%lu CD:%lu O:%lu \n", (unsigned)g_discVoicePlaybackFlags, (unsigned long)g_nds_last_verts, (unsigned long)g_nds_last_tex_drops, (unsigned long)g_nds_last_cap_drops, (unsigned long)dovl);
             extern uint32_t g_nds_spu_pages, g_nds_spu_kon, g_nds_spu_drops, g_playingStreamChannels;
-            printf("SPU P:%3lu K:%5lu D:%lu M:%X   \n", (unsigned long)g_nds_spu_pages, (unsigned long)g_nds_spu_kon, (unsigned long)g_nds_spu_drops, (unsigned)g_playingStreamChannels);
+            extern uint32_t g_nds_bgm_kon, g_nds_sfx_kon, g_nds_bgm_maxv, g_nds_bgm_maxp, g_nds_bgm_addr, g_nds_bgm_rate;
+            printf("SPU P:%3lu B:%lu S:%lu D:%lu M:%X \n", (unsigned long)g_nds_spu_pages, (unsigned long)g_nds_bgm_kon, (unsigned long)g_nds_sfx_kon, (unsigned long)g_nds_spu_drops, (unsigned)g_playingStreamChannels);
+            (void)g_nds_bgm_maxp; (void)g_nds_bgm_addr; (void)g_nds_bgm_rate;
             s_prof_coop = s_prof_msg = s_prof_pal = s_prof_draw = s_prof_pres = 0;
         }
     }
