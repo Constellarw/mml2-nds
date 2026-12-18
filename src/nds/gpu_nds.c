@@ -254,7 +254,7 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
                 if (vv[v] > vmax) vmax = vv[v];
             }
             int voff = 0, semi = 1;
-            int add = is_semi && (((tpage >> 5) & 1u) != 0u);
+            int add = is_semi && (((tpage >> 5) & 3u) != 0u);
             if (!ntex_bind(tpage, clut, umax, vmin, vmax, add, s_cur_texwin, &voff, &semi)) {
                 return;
             }
@@ -275,7 +275,11 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
         }
 
         if (is_semi && tex_alpha) {
-            poly_alpha = ((((uint32_t)tpage >> 5) & 3u) == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
+            uint32_t abr = ((uint32_t)tpage >> 5) & 3u;
+            if (abr == 2u) {
+                for (int v = 0; v < nverts; v++) { r[v] = 0; g[v] = 0; b[v] = 0; }
+            }
+            poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
         } else if (is_semi) {
             uint32_t abr = ((uint32_t)tpage >> 5) & 3u;
             if (abr == 1u) {
@@ -358,7 +362,7 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             uint8_t umax = (uint8_t)(u1 > 255u ? 255u : u1);
             uint8_t vmax = (uint8_t)(v1 > 255u ? 255u : v1);
             int semi = 1;
-            int add = is_semi && (((s_cur_tpage >> 5) & 1u) != 0u);
+            int add = is_semi && (((s_cur_tpage >> 5) & 3u) != 0u);
             if (!ntex_bind(s_cur_tpage, clut, umax, v, vmax, add, s_cur_texwin, &voff, &semi)) {
                 return;
             }
@@ -376,7 +380,9 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
         }
 
         if (is_semi && tex_alpha) {
-            poly_alpha = ((((uint32_t)s_cur_tpage >> 5) & 3u) == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
+            uint32_t abr = ((uint32_t)s_cur_tpage >> 5) & 3u;
+            if (abr == 2u) { cr = cg = cb = 0; }
+            poly_alpha = (abr == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
         } else if (is_semi && !is_tex) {
             uint32_t abr = ((uint32_t)s_cur_tpage >> 5) & 3u;
             uint8_t maxc = cr > cg ? cr : cg;

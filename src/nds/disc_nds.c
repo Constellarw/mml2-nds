@@ -147,7 +147,8 @@ static int is_compressed_type(uint32_t t) {
 /* MML2 LZSS decompressor (from Elysium disc_container.cpp / PS1 0x8001D378) */
 static int mml2_decompress(const uint8_t *src, size_t src_len,
                            size_t bit_off, size_t bit_bytes, size_t data_off,
-                           uint32_t out_size, uint8_t *out, uint32_t out_cap) {
+                           uint32_t out_size, uint8_t *out, uint32_t out_cap,
+                           size_t *consumed_out) {
     if (bit_bytes < 4 || bit_off + bit_bytes > src_len || out_size > out_cap) return -1;
     uint32_t blocks_left = (out_size >> 13) + ((out_size & 0x1FFFu) ? 1u : 0u);
     if (blocks_left == 0) return 0;
@@ -170,7 +171,7 @@ static int mml2_decompress(const uint8_t *src, size_t src_len,
             out_pos += 2;
         } else if (unit == 0xFFFFu) {
             block_start += 0x2000u;
-            if (--blocks_left == 0) return (int)out_pos;
+            if (--blocks_left == 0) { if (consumed_out) *consumed_out = pos; return (int)out_pos; }
         } else {
             size_t from = block_start + (unit >> 3);
             int count = (unit & 7) + 2;
@@ -309,16 +310,23 @@ static void load_disc_file_sectors(uint32_t file_number, uint32_t first_sector, 
         uint8_t *unpacked = NULL;
         const uint8_t *payload = NULL;
         uint32_t payload_len = 0;
+        uint32_t advance_sectors = sectors;
 
         if (is_compressed_type(type) || type == CHUNK_COMPRESSED_IMAGE) {
             size_t tbl_bytes = rd16(raw + (type == CHUNK_COMPRESSED_IMAGE ? 0x24 : 0x10));
             unpacked = (uint8_t *)malloc(size + 32u);
             if (unpacked) {
+                size_t consumed = 0;
                 int got = mml2_decompress(raw, raw_bytes, CHUNK_HEADER_SIZE, tbl_bytes,
-                                          CHUNK_HEADER_SIZE + tbl_bytes, size, unpacked, size + 32u);
+                                          CHUNK_HEADER_SIZE + tbl_bytes, size, unpacked, size + 32u,
+                                          &consumed);
                 if (got >= 0) {
                     payload = unpacked;
                     payload_len = size;
+                    if (consumed > 0) {
+                        uint32_t actual = (uint32_t)((consumed + SECTOR_DATA_BYTES - 1u) / SECTOR_DATA_BYTES);
+                        if (actual >= 1u && actual < advance_sectors) advance_sectors = actual;
+                    }
                 }
             }
         } else if (type == CHUNK_IMAGE) {
@@ -410,7 +418,7 @@ static void load_disc_file_sectors(uint32_t file_number, uint32_t first_sector, 
 
         if (unpacked) free(unpacked);
         free(raw);
-        sec_pos += sectors;
+        sec_pos += advance_sectors;
     }
 }
 

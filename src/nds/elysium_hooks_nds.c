@@ -61,8 +61,8 @@ void MessageBoxesJumped(void) {}
 int MessageTypingRests(const void *box) { (void)box; return 0; }
 void BeginMessageBoxText(void) {}
 void EndMessageBoxText(void) {}
-void AddMessageLetter(int c) { (void)c; }
-void AddMessageReading(int c) { (void)c; }
+int AddMessageLetter(uint32_t g, const uint8_t *t, int a, uint8_t l) { (void)g;(void)t;(void)a;(void)l; return 0; }
+int AddMessageReading(uint32_t g, uint32_t i, uint8_t l) { (void)g;(void)i;(void)l; return 0; }
 void SetMessageTextAlignment(int a) { (void)a; }
 void EndScrollSlide(void) {}
 void BeginScreenSide(int s) { (void)s; }
@@ -76,7 +76,7 @@ void EndMinimapPart(void) {}
 void MinimapScroll(int x, int y) { (void)x;(void)y; }
 void HookPlacesLeftBeforeWarp(void) {}
 void ClearPlaceLeftBeforeWarp(void *e) { (void)e; }
-void HookCornerPart(void) {}
+int HookCornerPart(void) { return 0; }
 void HookCornersMadeBetween(void) {}
 void HookCornersMadeBetweenParts(void) {}
 void HookCornersMadeFrom(void) {}
@@ -90,7 +90,7 @@ void HookScreenPointMadeFrom(void) {}
 void HookScreenPointMoved(void) {}
 void HookShadowCaster(void) {}
 void HookShadowPacket(void) {}
-void HookShadowTooHigh(void) {}
+int HookShadowTooHigh(void) { return 0; }
 int UnderwaterFrameTicks(void) { return 0; }
 
 /* ---- Extra Elysium / PsyQ stubs ---- */
@@ -126,7 +126,7 @@ int MixerSampleRepeats(void) { return 0; }
 void MixerStartSpareVoice(void) {}
 void MixerStopSpareVoice(void) {}
 void MixerTuneSpareVoice(void) {}
-void MixerVoiceLevel(void) {}
+int MixerVoiceLevel(void) { return 0; }
 int MixerVoiceSounding(void) { return 0; }
 
 /* ---- All Elysium Frame Interpolation (FI*) no-op stubs ---- */
