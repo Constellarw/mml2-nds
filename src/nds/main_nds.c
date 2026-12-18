@@ -19,6 +19,12 @@
 #include "area_door.h"
 #include "message_window.h"
 #include "gameplay_state.h"
+#include "event_scene.h"
+#include "screen_fade_state.h"
+#include "dialogue_event.h"
+#include "message_data.h"
+#include "main_disc_requests.h"
+extern uint32_t g_nds_ovl_loads;
 #include "audio_sequence_engine.h"
 #include "main_thread_scheduler.h"
 #include "controller.h"
@@ -80,6 +86,13 @@ static void load_palette_strips(void) {
     LoadImage(&g_mainVramUploadRects[1], (unsigned long *)lower);
 }
 
+extern void nds_disc_tick_stream(void);
+extern uint32_t g_nds_last_polys;
+extern uint32_t g_nds_vblanks;
+extern uint32_t g_nds_loadimg_calls;
+extern uint32_t g_nds_loadimg_px;
+static uint32_t s_prof_coop, s_prof_msg, s_prof_pal, s_prof_draw, s_prof_pres;
+static inline uint32_t prof_now(void) { return g_nds_vblanks * 263u + (uint32_t)REG_VCOUNT; }
 int nds_current_stage_id(void) { return (int)g_gameplayState.location.bytes.stage; }
 
 void mml2_game_start(void) {
@@ -106,13 +119,18 @@ void mml2_game_frame(void) {
     ReadControllers();
     PollBothControllerStates();
     ContinueDoorArrival();
+    uint32_t t0 = prof_now();
     RunCooperativeTasks();
     ProcessPendingDatLoads();
+    nds_disc_tick_stream();
     CommitDirtyVramStagingRows();
     UpdateAudioSequenceEngine();
     UpdateVibration();
+    uint32_t t1 = prof_now();
     UpdateMessageSystem();
+    uint32_t t2 = prof_now();
     load_palette_strips();
+    uint32_t t3 = prof_now();
     g_frameCounter++;
 
     DrawBuffer *built = g_currentDrawBuffer;
@@ -121,16 +139,21 @@ void mml2_game_frame(void) {
     if (g_freezeDisplay == 0) {
         PutDispEnv(&built->display);
         PutDrawEnv(&built->draw);
-        /* Walk the main scene ordering table (depth = SceneDepths()-1 down to 0)
-         * and the buffer's root ordering table (index 7 down to 0). */
-        DrawOTag(&g_orderingTable[SceneDepths() - 1]);
         DrawOTag(&built->orderingTable[7]);
     }
+    uint32_t t4 = prof_now();
     g_drawBufferIndex ^= 1;
     nds_gpu_present_frame();
+    uint32_t t5 = prof_now();
+    s_prof_coop += t1 - t0;
+    s_prof_msg  += t2 - t1;
+    s_prof_pal  += t3 - t2;
+    s_prof_draw += t4 - t3;
+    s_prof_pres += t5 - t4;
 }
 
 int main(void) {
+    defaultExceptionHandler();
 
     /* Sub screen: diagnostic text console; Main screen: 3D GX engine */
     videoSetModeSub(MODE_0_2D);
@@ -175,17 +198,38 @@ int main(void) {
     mml2_game_start();
 
     uint32_t last_print = 0;
+    uint32_t last_vb = g_nds_vblanks;
+    uint32_t last_ovl = g_nds_ovl_loads;
+    uint32_t last_li = g_nds_loadimg_calls;
+    uint32_t last_px = g_nds_loadimg_px;
     while (1) {
         mml2_game_frame();
-        if (g_frameCounter <= 10 || g_frameCounter - last_print >= 30) {
+        if (g_frameCounter <= 10 || g_frameCounter - last_print >= 15) {
+            uint32_t df = g_frameCounter - last_print;
+            uint32_t dvb = g_nds_vblanks - last_vb;
+            uint32_t fps10 = (dvb > 0) ? ((df * 600u) / dvb) : 0u;
             last_print = g_frameCounter;
+            last_vb = g_nds_vblanks;
+            uint32_t dovl = g_nds_ovl_loads - last_ovl;
+            last_ovl = g_nds_ovl_loads;
             printf("\x1b[12;0HFrame:%5lu St:%02X Ov:%-6s\n",
                    (unsigned long)g_frameCounter,
                    (unsigned)g_gameplayState.location.bytes.stage,
                    nds_ovl_active_id(MML2_OVL_STAGE));
-            printf("Heap: %4u KB  Mode:%u\n",
+            printf("Heap:%4uKB M:%u P:%4u %2u.%ufps\n",
                    (unsigned)(nds_free_heap_bytes() >> 10),
-                   (unsigned)g_gameplayState.gameMode);
+                   (unsigned)g_gameplayState.gameMode,
+                   (unsigned)g_nds_last_polys,
+                   (unsigned)(fps10 / 10u), (unsigned)(fps10 % 10u));
+            printf("Fl:%08lX Ev:%u/%u/%u F:%u\n", (unsigned long)g_mainFlowStateAll, (unsigned)g_eventScene.phase, (unsigned)g_eventScene.step, (unsigned)g_eventScene.cueTime, (unsigned)g_screenFadeLevel);
+            uint32_t dli = g_nds_loadimg_calls - last_li; last_li = g_nds_loadimg_calls;
+            uint32_t dpx = g_nds_loadimg_px - last_px; last_px = g_nds_loadimg_px;
+            printf("P:%04X X:%d Z:%d L:%X D:%u/%u/%u\n", (unsigned)g_controller0.held, (int)g_player.position.components.x.parts.units, (int)g_player.position.components.z.parts.units, (unsigned)g_player.controlLock, (unsigned)g_dialogueEvent.active, (unsigned)g_dialogueEvent.state, (unsigned)g_dialogueEvent.phase);
+            uint32_t n = df ? df : 1u;
+            printf("M0:%X op:%u sc:%02X/%02X/%02X \n", (unsigned)GetMessageBoxStatus(0), (unsigned)g_messageBoxes[0].openPhase, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[0] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[1] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[2] : 0xFFu);
+            printf("T c:%lu m:%lu p:%lu d:%lu w:%lu  \n", (unsigned long)(s_prof_coop/n), (unsigned long)(s_prof_msg/n), (unsigned long)(s_prof_pal/n), (unsigned long)(s_prof_draw/n), (unsigned long)(s_prof_pres/n));
+            printf("VF:%04X LI:%lu O:%lu   \n", (unsigned)g_discVoicePlaybackFlags, (unsigned long)dli, (unsigned long)dovl);
+            s_prof_coop = s_prof_msg = s_prof_pal = s_prof_draw = s_prof_pres = 0;
         }
     }
     return 0;

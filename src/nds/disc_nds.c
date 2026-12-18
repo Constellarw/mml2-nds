@@ -408,7 +408,9 @@ static void load_disc_file_sectors(uint32_t file_number, uint32_t first_sector, 
 }
 
 /* ---- Elysium high-level disc request queue ---- */
-enum { REQ_FILE = 1, REQ_SOUND = 2, REQ_PAUSE = 3 };
+enum { REQ_FILE = 1, REQ_SOUND = 2, REQ_PAUSE = 3, REQ_STREAM = 4 };
+static int s_stream_ticks = 0;
+void nds_disc_tick_stream(void) { if (s_stream_ticks > 0 && --s_stream_ticks == 0) g_discVoicePlaybackFlags = 0; }
 typedef struct {
     uint8_t kind;
     uint32_t number;
@@ -436,9 +438,9 @@ void ClearDiscRequestQueue(void) {
 }
 
 void ShiftDiscRequestQueue(void) {}
-int PauseDisc(void) { g_discVoicePlaybackFlags = 0; return 0; }
+int PauseDisc(void) { g_discVoicePlaybackFlags = 0; s_stream_ticks = 0; return 0; }
 void PauseCurrentStream(void) { DiscReq r = { REQ_PAUSE, 0, 0, 0 }; enqueue(r); }
-void BeginCurrentStreamFade(uint32_t v) { (void)v; }
+void BeginCurrentStreamFade(uint32_t v) { (void)v; if (s_stream_ticks > 2) s_stream_ticks = 2; }
 void QueueDiscSeek(uint32_t s) { (void)s; }
 void QueueDiscSeekFromSector(uint32_t a, uint32_t b) { (void)a; (void)b; }
 void QueueMissingDiscFileRequest(void) {}
@@ -447,7 +449,7 @@ void QueueVoiceClipSeek(uint32_t c) { (void)c; }
 void SetPendingVoiceClipSeek(int c) { (void)c; }
 void QueueDiscVoiceClip(int v) { (void)v; }
 void PlayVoiceClip(unsigned int c) { (void)c; }
-void QueueAudioStream(int idx) { (void)idx; }
+void QueueAudioStream(int idx) { DiscReq r = { REQ_STREAM, (uint32_t)idx, 0, 0 }; enqueue(r); }
 void ReadAudioStreamSectors(struct DiscReadState *a, AudioStreamState *b) { (void)a; (void)b; }
 
 void QueueDiscFile(uint32_t file_number) {
@@ -473,6 +475,11 @@ void ProcessPendingDatLoads(void) {
             PlaySoundAlways((int)s_queue[i].number);
         } else if (s_queue[i].kind == REQ_PAUSE) {
             g_discVoicePlaybackFlags = 0;
+            s_stream_ticks = 0;
+        } else if (s_queue[i].kind == REQ_STREAM) {
+            g_discVoicePlaybackFlags |= 1;
+            g_discRequestFlags &= ~2;
+            s_stream_ticks = 120;
         }
     }
     if (s_waiting > 0) {

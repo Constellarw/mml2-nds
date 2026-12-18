@@ -58,7 +58,7 @@ int MessageBoxClicks(void) { return 0; }
 int MessageBoxPointedChoice(int c) { (void)c; return -1; }
 void MessageBoxJumped(void) {}
 void MessageBoxesJumped(void) {}
-void MessageTypingRests(void) {}
+int MessageTypingRests(const void *box) { (void)box; return 0; }
 void BeginMessageBoxText(void) {}
 void EndMessageBoxText(void) {}
 void AddMessageLetter(int c) { (void)c; }

@@ -20,6 +20,7 @@ typedef struct {
 
 static NdsOvlSlot s_slots[MML2_OVL_SLOT_COUNT];
 static char s_last_err[160];
+uint32_t g_nds_ovl_loads = 0;
 
 static void set_err(const char *msg) {
     snprintf(s_last_err, sizeof(s_last_err), "%s", msg ? msg : "");
@@ -117,6 +118,7 @@ int nds_ovl_load_by_id(const char *id) {
         return 0; /* already loaded */
     }
 
+    g_nds_ovl_loads++;
     nds_ovl_unload_slot(kind);
 
     static const char *const kPrefixes[] = {
