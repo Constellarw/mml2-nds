@@ -100,25 +100,33 @@ static inline void finish_flag(void) {
 }
 
 ITCM_CODE static int32_t rotate_project_vec(const int16_t *v) {
-    int64_t s0 = ((int64_t)g_geometry.tr[0] << 12)
-               + (int64_t)g_geometry.rt[0][0] * v[0]
-               + (int64_t)g_geometry.rt[0][1] * v[1]
-               + (int64_t)g_geometry.rt[0][2] * v[2];
-    int64_t s1 = ((int64_t)g_geometry.tr[1] << 12)
-               + (int64_t)g_geometry.rt[1][0] * v[0]
-               + (int64_t)g_geometry.rt[1][1] * v[1]
-               + (int64_t)g_geometry.rt[1][2] * v[2];
-    int64_t s2 = ((int64_t)g_geometry.tr[2] << 12)
-               + (int64_t)g_geometry.rt[2][0] * v[0]
-               + (int64_t)g_geometry.rt[2][1] * v[1]
-               + (int64_t)g_geometry.rt[2][2] * v[2];
-    set_mac(1, s0, 12);
-    set_ir(1, g_geometry.mac[1]);
-    set_mac(2, s1, 12);
-    set_ir(2, g_geometry.mac[2]);
-    set_mac(3, s2, 12);
-    set_ir(3, g_geometry.mac[3]);
-    return (int32_t)(s2 >> 12);
+    const int32_t v0 = v[0], v1 = v[1], v2 = v[2];
+    const int32_t tx = g_geometry.tr[0], ty = g_geometry.tr[1], tz = g_geometry.tr[2];
+    int32_t m1, m2, m3;
+    /* Fast 32-bit path: if |tr| < 65536 and |v| < 8192, (tr<<12) + 3*(rt*v) cannot overflow int32 */
+    if (((uint32_t)(tx + 0x10000) | (uint32_t)(ty + 0x10000) | (uint32_t)(tz + 0x10000)) < 0x20000u &&
+        ((uint32_t)(v0 + 0x2000) | (uint32_t)(v1 + 0x2000) | (uint32_t)(v2 + 0x2000)) < 0x4000u) {
+        m1 = ((tx << 12) + g_geometry.rt[0][0] * v0 + g_geometry.rt[0][1] * v1 + g_geometry.rt[0][2] * v2) >> 12;
+        m2 = ((ty << 12) + g_geometry.rt[1][0] * v0 + g_geometry.rt[1][1] * v1 + g_geometry.rt[1][2] * v2) >> 12;
+        m3 = ((tz << 12) + g_geometry.rt[2][0] * v0 + g_geometry.rt[2][1] * v1 + g_geometry.rt[2][2] * v2) >> 12;
+        g_geometry.mac[1] = m1;
+        g_geometry.mac[2] = m2;
+        g_geometry.mac[3] = m3;
+    } else {
+        int64_t s0 = ((int64_t)tx << 12) + (int64_t)g_geometry.rt[0][0] * v0 + (int64_t)g_geometry.rt[0][1] * v1 + (int64_t)g_geometry.rt[0][2] * v2;
+        int64_t s1 = ((int64_t)ty << 12) + (int64_t)g_geometry.rt[1][0] * v0 + (int64_t)g_geometry.rt[1][1] * v1 + (int64_t)g_geometry.rt[1][2] * v2;
+        int64_t s2 = ((int64_t)tz << 12) + (int64_t)g_geometry.rt[2][0] * v0 + (int64_t)g_geometry.rt[2][1] * v1 + (int64_t)g_geometry.rt[2][2] * v2;
+        set_mac(1, s0, 12);
+        set_mac(2, s1, 12);
+        set_mac(3, s2, 12);
+        m1 = g_geometry.mac[1];
+        m2 = g_geometry.mac[2];
+        m3 = g_geometry.mac[3];
+    }
+    set_ir(1, m1);
+    set_ir(2, m2);
+    set_ir(3, m3);
+    return m3;
 }
 
 ITCM_CODE static void project_one(const int16_t *v, int last) {
@@ -143,15 +151,24 @@ ITCM_CODE static void project_one(const int16_t *v, int last) {
         g_geometry.flag |= kDivideOverflow;
     }
 
-    int64_t screen = (int64_t)(int32_t)n * g_geometry.ir[1] + g_geometry.ofx;
-    set_mac0(screen);
-    int32_t x = (int32_t)(screen >> 16);
+    int32_t ir1 = g_geometry.ir[1], ir2 = g_geometry.ir[2];
+    int32_t x, y;
+    if (n < 0x10000u && ((uint32_t)(ir1 + 0x4000) | (uint32_t)(ir2 + 0x4000)) < 0x8000u) {
+        int32_t sx32 = (int32_t)n * ir1 + g_geometry.ofx;
+        int32_t sy32 = (int32_t)n * ir2 + g_geometry.ofy;
+        g_geometry.mac[0] = sy32;
+        x = sx32 >> 16;
+        y = sy32 >> 16;
+    } else {
+        int64_t screen = (int64_t)(int32_t)n * ir1 + g_geometry.ofx;
+        set_mac0(screen);
+        x = (int32_t)(screen >> 16);
+        screen = (int64_t)(int32_t)n * ir2 + g_geometry.ofy;
+        set_mac0(screen);
+        y = (int32_t)(screen >> 16);
+    }
     if (x < -0x400) { x = -0x400; g_geometry.flag |= kScreenXLimited; }
     else if (x > 0x3FF) { x = 0x3FF; g_geometry.flag |= kScreenXLimited; }
-
-    screen = (int64_t)(int32_t)n * g_geometry.ir[2] + g_geometry.ofy;
-    set_mac0(screen);
-    int32_t y = (int32_t)(screen >> 16);
     if (y < -0x400) { y = -0x400; g_geometry.flag |= kScreenYLimited; }
     else if (y > 0x3FF) { y = 0x3FF; g_geometry.flag |= kScreenYLimited; }
 
@@ -191,9 +208,8 @@ ITCM_CODE void GeometryFacing(void) {
     int32_t x2 = (int16_t)g_geometry.sxy[2];
     int32_t y2 = (int16_t)(g_geometry.sxy[2] >> 16);
     g_geometry.flag = 0;
-    int64_t area = (int64_t)x0 * (y1 - y2) + (int64_t)x1 * (y2 - y0) + (int64_t)x2 * (y0 - y1);
-    set_mac0(area);
-    finish_flag();
+    /* sxy coords are clamped to [-1024, 1023], so |area| <= 6.3M, never overflows int32 */
+    g_geometry.mac[0] = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1);
 }
 
 static inline void set_otz(int64_t sum) {
@@ -202,20 +218,48 @@ static inline void set_otz(int64_t sum) {
         o = o < 0 ? 0 : 0xFFFF;
         g_geometry.flag |= kDepthLimited;
     }
+    /* NDS uses the 0x1000-entry PS1 ordering table (SceneDepths() == 0x1000).
+     * Clamp otz to 0x0FFF so far polygons cannot write past g_orderingTableBuffers
+     * and corrupt adjacent BSS (e.g. g_stageVoiceClips / g_messageBoxes in St:02). */
+    if (o > 0x0FFF) {
+        o = 0x0FFF;
+    }
     g_geometry.otz = (uint16_t)o;
 }
 
 ITCM_CODE void GeometryAverageDepth3(void) {
-    int64_t sum = (int64_t)g_geometry.zsf3 * (int32_t)(g_geometry.sz[1] + g_geometry.sz[2] + g_geometry.sz[3]);
+    int32_t zsum = (int32_t)(g_geometry.sz[1] + g_geometry.sz[2] + g_geometry.sz[3]);
+    int32_t zsf = g_geometry.zsf3;
     g_geometry.flag = 0;
+    if ((uint32_t)(zsf + 4096) < 8192u) {
+        int32_t prod = zsf * zsum;
+        g_geometry.mac[0] = prod;
+        int32_t o = prod >> 12;
+        if (o < 0) { o = 0; g_geometry.flag = kDepthLimited | 0x80000000u; }
+        else if (o > 0x0FFF) { if (o > 0xFFFF) g_geometry.flag = kDepthLimited | 0x80000000u; o = 0x0FFF; }
+        g_geometry.otz = (uint16_t)o;
+        return;
+    }
+    int64_t sum = (int64_t)zsf * zsum;
     set_mac0(sum);
     set_otz(sum);
     finish_flag();
 }
 
 ITCM_CODE void GeometryAverageDepth4(void) {
-    int64_t sum = (int64_t)g_geometry.zsf4 * (int32_t)(g_geometry.sz[0] + g_geometry.sz[1] + g_geometry.sz[2] + g_geometry.sz[3]);
+    int32_t zsum = (int32_t)(g_geometry.sz[0] + g_geometry.sz[1] + g_geometry.sz[2] + g_geometry.sz[3]);
+    int32_t zsf = g_geometry.zsf4;
     g_geometry.flag = 0;
+    if ((uint32_t)(zsf + 4096) < 8192u) {
+        int32_t prod = zsf * zsum;
+        g_geometry.mac[0] = prod;
+        int32_t o = prod >> 12;
+        if (o < 0) { o = 0; g_geometry.flag = kDepthLimited | 0x80000000u; }
+        else if (o > 0x0FFF) { if (o > 0xFFFF) g_geometry.flag = kDepthLimited | 0x80000000u; o = 0x0FFF; }
+        g_geometry.otz = (uint16_t)o;
+        return;
+    }
+    int64_t sum = (int64_t)zsf * zsum;
     set_mac0(sum);
     set_otz(sum);
     finish_flag();
@@ -223,8 +267,22 @@ ITCM_CODE void GeometryAverageDepth4(void) {
 
 ITCM_CODE void GeometryTransform(int vector, int translate, int shift) {
     const int16_t *src = (vector == 3) ? &g_geometry.ir[1] : g_geometry.v[vector];
-    const int16_t in0 = src[0], in1 = src[1], in2 = src[2];
+    const int32_t in0 = src[0], in1 = src[1], in2 = src[2];
     g_geometry.flag = 0;
+    const int32_t tx = translate ? g_geometry.tr[0] : 0;
+    const int32_t ty = translate ? g_geometry.tr[1] : 0;
+    const int32_t tz = translate ? g_geometry.tr[2] : 0;
+    if (((uint32_t)(tx + 0x10000) | (uint32_t)(ty + 0x10000) | (uint32_t)(tz + 0x10000)) < 0x20000u &&
+        ((uint32_t)(in0 + 0x2000) | (uint32_t)(in1 + 0x2000) | (uint32_t)(in2 + 0x2000)) < 0x4000u) {
+        int32_t m1 = ((tx << 12) + g_geometry.rt[0][0] * in0 + g_geometry.rt[0][1] * in1 + g_geometry.rt[0][2] * in2) >> shift;
+        int32_t m2 = ((ty << 12) + g_geometry.rt[1][0] * in0 + g_geometry.rt[1][1] * in1 + g_geometry.rt[1][2] * in2) >> shift;
+        int32_t m3 = ((tz << 12) + g_geometry.rt[2][0] * in0 + g_geometry.rt[2][1] * in1 + g_geometry.rt[2][2] * in2) >> shift;
+        g_geometry.mac[1] = m1; set_ir(1, m1);
+        g_geometry.mac[2] = m2; set_ir(2, m2);
+        g_geometry.mac[3] = m3; set_ir(3, m3);
+        finish_flag();
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         int64_t sum = translate ? ((int64_t)g_geometry.tr[i] << 12) : 0;
         sum = mac44(i + 1, sum + (int64_t)g_geometry.rt[i][0] * in0);
@@ -251,21 +309,29 @@ static inline void push_color(void) {
     g_geometry.rgb[2] = color;
 }
 
-void GeometryFogColor(void) {
-    int64_t start[3];
+ITCM_CODE void GeometryFogColor(void) {
     g_geometry.flag = 0;
+    int32_t ir0 = g_geometry.ir[0];
+    uint32_t color = (uint32_t)g_geometry.rgbc[3] << 24;
     for (int i = 0; i < 3; i++) {
-        start[i] = (int64_t)g_geometry.rgbc[i] << 16;
-        set_mac(i + 1, ((int64_t)g_geometry.fc[i] << 12) - start[i], 12);
-        set_ir(i + 1, g_geometry.mac[i + 1]);
+        int32_t base = (int32_t)g_geometry.rgbc[i] << 4;
+        int32_t diff = g_geometry.fc[i] - base;
+        if (diff < -0x8000) { diff = -0x8000; g_geometry.flag |= 1u << (24 - i); }
+        else if (diff > 0x7FFF) { diff = 0x7FFF; g_geometry.flag |= 1u << (24 - i); }
+        int32_t m = ((diff * ir0) >> 12) + base;
+        g_geometry.mac[i + 1] = m;
+        int32_t ir = m;
+        if (ir < -0x8000) { ir = -0x8000; g_geometry.flag |= 1u << (24 - i); }
+        else if (ir > 0x7FFF) { ir = 0x7FFF; g_geometry.flag |= 1u << (24 - i); }
+        g_geometry.ir[i + 1] = (int16_t)ir;
+        int32_t ch = m >> 4;
+        if (ch < 0) { ch = 0; g_geometry.flag |= 1u << (21 - i); }
+        else if (ch > 0xFF) { ch = 0xFF; g_geometry.flag |= 1u << (21 - i); }
+        color |= (uint32_t)ch << (8 * i);
     }
-    for (int i = 0; i < 3; i++) {
-        set_mac(i + 1, (int64_t)g_geometry.ir[i + 1] * g_geometry.ir[0] + start[i], 12);
-    }
-    for (int i = 0; i < 3; i++) {
-        set_ir(i + 1, g_geometry.mac[i + 1]);
-    }
-    push_color();
+    g_geometry.rgb[0] = g_geometry.rgb[1];
+    g_geometry.rgb[1] = g_geometry.rgb[2];
+    g_geometry.rgb[2] = color;
     finish_flag();
 }
 

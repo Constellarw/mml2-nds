@@ -330,6 +330,28 @@ int HookShadowTooHigh(const void *queued, int too_high);
 /* A shadow lands on whatever can be stood on, which is what queues a collision probe of the kinds
    ResolveCollisionContacts tests as platforms, 1 and 3 */
 void HookPlatform(const void *entity, int kind);
+
+/* NDS_NOOP_HOOKS */
+#ifdef __NDS__
+#define BeginFIMapTile(a, b, c, d) ((void)0)
+#define BeginFIMapPiece(a, b) ((void)0)
+#define EndFIMapItem() ((void)0)
+#define AddFIModelPart(a, b, c, d, e, f) ((void)0)
+#define HookModelPackets(a, b) ((void)0)
+#define HookScreenPointMadeFrom(a, b) ((void)0)
+#define HookScreenPointMoved(a) ((void)0)
+#define HookDecalPacket(a, b) ((void)0)
+#define HookCornersMadeOnScreen(a, b) ((void)0)
+#define HookCornersMadeFrom(a, b, c) ((void)0)
+#define HookCornersMadeBetween(a, b, c, d, e, f) ((void)0)
+#define HookCornersMadeBetweenParts(a, b, c, d, e) ((void)0)
+#define HookFixedOnScreen(a) ((void)0)
+#define BeginFIBackgroundLayer(a) ((void)0)
+#define EndFIBackgroundLayer() ((void)0)
+#define BeginFIGradient(a, b) ((void)0)
+#define EndFIGradient() ((void)0)
+#endif
+
 #ifdef __cplusplus
 }
 #endif

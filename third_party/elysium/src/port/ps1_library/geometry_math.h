@@ -170,6 +170,73 @@ void GeometryLoadScreenPoints(const uint32_t *first, const uint32_t *second, con
 #define gte_stflg(r0) (*(uint32_t *)(r0) = g_geometry.flag)
 #define gte_stlzc(r0) (*(uint32_t *)(r0) = g_geometry.lzcr)
 
+
+/* NDS_INLINE_GTE */
+#ifdef __NDS__
+static __inline__ void nds_gte_ldv(int idx, const void *p) {
+    const int16_t *in = (const int16_t *)p;
+    g_geometry.v[idx][0] = in[0];
+    g_geometry.v[idx][1] = in[1];
+    g_geometry.v[idx][2] = in[2];
+}
+static __inline__ void nds_gte_ldrgb(const void *p) {
+    const uint8_t *in = (const uint8_t *)p;
+    g_geometry.rgbc[0] = in[0]; g_geometry.rgbc[1] = in[1];
+    g_geometry.rgbc[2] = in[2]; g_geometry.rgbc[3] = in[3];
+}
+static __inline__ void nds_gte_ldrot(const void *p) {
+    const int16_t *in = (const int16_t *)p;
+    int16_t *d = &g_geometry.rt[0][0];
+    d[0]=in[0]; d[1]=in[1]; d[2]=in[2];
+    d[3]=in[3]; d[4]=in[4]; d[5]=in[5];
+    d[6]=in[6]; d[7]=in[7]; d[8]=in[8];
+}
+static __inline__ void nds_gte_ldtr(const void *p) {
+    const int32_t *in = (const int32_t *)p;
+    g_geometry.tr[0] = in[0]; g_geometry.tr[1] = in[1]; g_geometry.tr[2] = in[2];
+}
+static __inline__ void nds_gte_nclip(void) {
+    uint32_t s0 = g_geometry.sxy[0], s1 = g_geometry.sxy[1], s2 = g_geometry.sxy[2];
+    int32_t x0 = (int16_t)s0, y0 = (int16_t)(s0 >> 16);
+    int32_t x1 = (int16_t)s1, y1 = (int16_t)(s1 >> 16);
+    int32_t x2 = (int16_t)s2, y2 = (int16_t)(s2 >> 16);
+    g_geometry.flag = 0;
+    g_geometry.mac[0] = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1);
+}
+static __inline__ void nds_copy_sp(void *to, const void *from) {
+    *(uint32_t *)to = *(const uint32_t *)from;
+}
+#define CopyScreenPoint(to, from) nds_copy_sp((to), (from))
+#undef GEOMETRY_STORE_XY
+#define GEOMETRY_STORE_XY(at, which) (*(uint32_t *)(at) = g_geometry.sxy[which])
+#undef gte_ldv0
+#undef gte_ldv1
+#undef gte_ldv2
+#undef gte_ldv01c
+#undef gte_ldv3
+#undef gte_ldv3c
+#undef gte_ldrgb
+#undef gte_ldsxy3
+#undef gte_SetRotMatrix
+#undef gte_SetTransMatrix
+#undef gte_SetTransVector
+#undef gte_nclip
+#undef gte_nclip_b
+#define gte_ldv0(r0) nds_gte_ldv(0, (r0))
+#define gte_ldv1(r0) nds_gte_ldv(1, (r0))
+#define gte_ldv2(r0) nds_gte_ldv(2, (r0))
+#define gte_ldv01c(r0) (nds_gte_ldv(0, (r0)), nds_gte_ldv(1, (const uint8_t *)(r0) + 8))
+#define gte_ldv3(r0, r1, r2) (nds_gte_ldv(0, (r0)), nds_gte_ldv(1, (r1)), nds_gte_ldv(2, (r2)))
+#define gte_ldv3c(r0) (nds_gte_ldv(0, (r0)), nds_gte_ldv(1, (const uint8_t *)(r0) + 8), nds_gte_ldv(2, (const uint8_t *)(r0) + 16))
+#define gte_ldrgb(r0) nds_gte_ldrgb(r0)
+#define gte_ldsxy3(r0, r1, r2) (g_geometry.sxy[0] = (uint32_t)(r0), g_geometry.sxy[1] = (uint32_t)(r1), g_geometry.sxy[2] = (uint32_t)(r2))
+#define gte_SetRotMatrix(r0) nds_gte_ldrot(r0)
+#define gte_SetTransMatrix(r0) nds_gte_ldtr((const uint8_t *)(r0) + 20)
+#define gte_SetTransVector(r0) nds_gte_ldtr(r0)
+#define gte_nclip() nds_gte_nclip()
+#define gte_nclip_b() nds_gte_nclip()
+#endif
+
 #ifdef __cplusplus
 }
 #endif

@@ -98,9 +98,15 @@ void RunTitleMenu(TitleScreen *title)
             }
             state->loadingSavedGame = 0;
             state->startingLoadout = 0;
+#ifdef NDS_BENCH_ST08
+            state->location.bytes.stage = 0x08;
+            state->location.bytes.area = 0;
+            state->storyProgress = 2;
+#else
             state->location.bytes.stage = 0x39;
             state->location.bytes.area = 0;
             state->storyProgress = 0;
+#endif
             state->sceneCommandCounter = 0;
             state->region = 0;
             state->savedPlayerBodyKind = 0;

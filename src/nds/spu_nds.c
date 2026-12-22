@@ -248,8 +248,8 @@ static inline void spu_read_block16(uint32_t addr, uint8_t out[16]) {
 }
 
 /* ---- PS1 SPU-ADPCM 4-bit block decoder ---- */
-static const int16_t k_f0[5] = { 0, 60, 115, 98, 122 };
-static const int16_t k_f1[5] = { 0,  0, -52, -55, -60 };
+static DTCM_DATA const int16_t k_f0[5] = { 0, 60, 115, 98, 122 };
+static DTCM_DATA const int16_t k_f1[5] = { 0,  0, -52, -55, -60 };
 
 static inline int32_t clamp16(int32_t x) {
     if ((int32_t)(int16_t)x != x) return (x < 0) ? -32768 : 32767;
@@ -280,26 +280,51 @@ static ITCM_CODE void decode_block_to(Voice *v, int16_t *dst) {
 
     if (flags & 0x04u) v->repeat = cur;
 
-    if (filt == 0u) {
-        for (int i = 0; i < 14; i++) {
-            uint32_t b = blk[2 + i];
-            int32_t o0 = (int32_t)(int16_t)((b & 0x0Fu) << 12) >> shift;
-            int32_t o1 = (int32_t)(int16_t)((b & 0xF0u) << 8)  >> shift;
-            dst[i * 2]     = (int16_t)o0;
-            dst[i * 2 + 1] = (int16_t)o1;
-            older = o0; old = o1;
+    const uint32_t rshift = 16u + shift;
+    const uint8_t *p = blk + 2;
+    if (((uintptr_t)dst & 3u) == 0u) {
+        uint32_t *d32 = (uint32_t *)dst;
+        if (filt == 0u) {
+            for (int i = 0; i < 14; i++) {
+                uint32_t b = p[i];
+                int32_t o0 = ((int32_t)(b << 28)) >> rshift;
+                int32_t o1 = ((int32_t)((b & 0xF0u) << 24)) >> rshift;
+                d32[i] = ((uint32_t)(uint16_t)o0) | ((uint32_t)(uint16_t)o1 << 16);
+                older = o0; old = o1;
+            }
+        } else if (filt == 1u) {
+            for (int i = 0; i < 14; i++) {
+                uint32_t b = p[i];
+                int32_t s0 = ((int32_t)(b << 28)) >> rshift;
+                int32_t o0 = clamp16(s0 + ((old * 60 + 32) >> 6));
+                int32_t s1 = ((int32_t)((b & 0xF0u) << 24)) >> rshift;
+                int32_t o1 = clamp16(s1 + ((o0 * 60 + 32) >> 6));
+                d32[i] = ((uint32_t)(uint16_t)o0) | ((uint32_t)(uint16_t)o1 << 16);
+                older = o0; old = o1;
+            }
+        } else {
+            int32_t f0 = k_f0[filt];
+            int32_t f1 = k_f1[filt];
+            for (int i = 0; i < 14; i++) {
+                uint32_t b = p[i];
+                int32_t s0 = ((int32_t)(b << 28)) >> rshift;
+                int32_t o0 = clamp16(s0 + ((old * f0 + older * f1 + 32) >> 6));
+                int32_t s1 = ((int32_t)((b & 0xF0u) << 24)) >> rshift;
+                int32_t o1 = clamp16(s1 + ((o0 * f0 + old * f1 + 32) >> 6));
+                d32[i] = ((uint32_t)(uint16_t)o0) | ((uint32_t)(uint16_t)o1 << 16);
+                older = o0; old = o1;
+            }
         }
     } else {
         int32_t f0 = k_f0[filt];
         int32_t f1 = k_f1[filt];
         for (int i = 0; i < 14; i++) {
-            uint32_t b = blk[2 + i];
-            int32_t s0 = (int32_t)(int16_t)((b & 0x0Fu) << 12) >> shift;
+            uint32_t b = p[i];
+            int32_t s0 = ((int32_t)(b << 28)) >> rshift;
             int32_t o0 = clamp16(s0 + ((old * f0 + older * f1 + 32) >> 6));
             older = old; old = o0;
             dst[i * 2] = (int16_t)o0;
-
-            int32_t s1 = (int32_t)(int16_t)((b & 0xF0u) << 8) >> shift;
+            int32_t s1 = ((int32_t)((b & 0xF0u) << 24)) >> rshift;
             int32_t o1 = clamp16(s1 + ((old * f0 + older * f1 + 32) >> 6));
             older = old; old = o1;
             dst[i * 2 + 1] = (int16_t)o1;
@@ -326,7 +351,7 @@ static ITCM_CODE void decode_block(Voice *v) {
 }
 
 /* ---- PS1 ADSR envelope ---- */
-static void env_params(const Voice *v, int *exp, int *dec, uint32_t *shift, int32_t *step) {
+static inline void env_params(const Voice *v, int *exp, int *dec, uint32_t *shift, int32_t *step) {
     uint16_t a1 = v->adsr1, a2 = v->adsr2;
     switch (v->phase) {
     case PHASE_ATTACK:
@@ -346,52 +371,54 @@ static void env_params(const Voice *v, int *exp, int *dec, uint32_t *shift, int3
     }
 }
 
-static void env_run(Voice *v, uint32_t n) {
-    /* O(1) per phase transition: advance up to all ticks in the current phase in one shot */
+static ITCM_CODE void env_run(Voice *v, uint32_t n) {
+    /* O(1) per phase transition: power-of-2 period shift (zero uidiv in common path) */
     int guard = 4;
     while (n && v->phase != PHASE_OFF && guard--) {
         int exp, dec;
-        uint32_t shift, period;
+        uint32_t shift, pshift, period;
         int32_t step;
-        int32_t sus = (int32_t)(((v->adsr1 & 15u) + 1u) * 0x800u);
+        int32_t sus = (int32_t)(((v->adsr1 & 15u) + 1u) << 11);
         env_params(v, &exp, &dec, &shift, &step);
         if (v->phase == PHASE_SUSTAIN && ((!dec && v->env >= 0x7FFF) || (dec && v->env <= 0))) {
             return;
         }
-        period = (shift > 11u) ? (1u << (shift - 11u)) : 1u;
+        pshift = (shift > 11u) ? (shift - 11u) : 0u;
         step = (shift < 11u) ? (step << (11u - shift)) : step;
-        if (exp && !dec && v->env > 0x6000) period <<= 2;
+        if (exp && !dec && v->env > 0x6000) pshift += 2u;
+        if (pshift > 24u) pshift = 24u;
+        period = 1u << pshift;
         if (exp && dec) {
             step = (step * v->env) >> 15;
             if (step == 0) step = -1;
         }
-        if (v->env_ctr + n < period) {
-            v->env_ctr += n;
+        uint32_t total = v->env_ctr + n;
+        if (total < period) {
+            v->env_ctr = total;
             return;
         }
-        uint32_t total = v->env_ctr + n;
-        uint32_t ticks = total / period;
-        v->env_ctr = total - ticks * period;
+        uint32_t ticks = total >> pshift;
+        v->env_ctr = total & (period - 1u);
         n = 0;
 
         int32_t target = dec ? ((v->phase == PHASE_DECAY) ? sus : 0) : 0x7FFF;
         int32_t dist = dec ? (v->env - target) : (target - v->env);
         int32_t mag = dec ? -step : step;
         if (mag <= 0) return;
-        uint32_t need = (dist > 0) ? (uint32_t)((dist + mag - 1) / mag) : 0u;
 
-        if (ticks >= need) {
+        if (dist > 0 && (uint64_t)ticks * (uint32_t)mag < (uint32_t)dist) {
+            v->env += step * (int32_t)ticks;
+            if (v->env > 0x7FFF) v->env = 0x7FFF;
+            if (v->env < 0) v->env = 0;
+        } else {
+            uint32_t need = (dist > 0) ? (uint32_t)((dist + mag - 1) / mag) : 0u;
             v->env = target;
-            uint32_t rem_ticks = ticks - need;
-            n = rem_ticks * period + v->env_ctr;
+            uint32_t rem_ticks = (ticks > need) ? (ticks - need) : 0u;
+            n = (rem_ticks << pshift) + v->env_ctr;
             v->env_ctr = 0;
             if (v->phase == PHASE_ATTACK)       v->phase = PHASE_DECAY;
             else if (v->phase == PHASE_DECAY)   v->phase = PHASE_SUSTAIN;
             else if (v->phase == PHASE_RELEASE) v->phase = PHASE_OFF;
-        } else {
-            v->env += step * (int32_t)ticks;
-            if (v->env > 0x7FFF) v->env = 0x7FFF;
-            if (v->env < 0) v->env = 0;
         }
     }
 }
@@ -412,17 +439,22 @@ static inline uint32_t pitch_rate(uint16_t pitch) {
     return hz;
 }
 
-static void hw_levels(const Voice *v, uint8_t *vol, uint8_t *pan) {
+static ITCM_CODE void hw_levels(const Voice *v, uint8_t *vol, uint8_t *pan) {
     int32_t l = (vol_mag(v->vol_l) * v->env) >> 15;
     int32_t r = (vol_mag(v->vol_r) * v->env) >> 15;
     l = (l * vol_mag(s_main_l)) >> 15;
     r = (r * vol_mag(s_main_r)) >> 15;
     int32_t m = (l > r) ? l : r;
+    if (m == 0) {
+        *vol = 0;
+        *pan = 64;
+        return;
+    }
     /* 2.5x SPU voice gain so sequenced BGM (bank vol=64..80) matches XA/SFX level on DS hardware */
     int32_t v7 = (m * 5 + 256) >> 9;
     if (v7 > 127) v7 = 127;
     *vol = (uint8_t)v7;
-    *pan = (m == 0) ? 64 : (uint8_t)(64 + ((r - l) * 63) / m);
+    *pan = (l == r) ? 64 : (uint8_t)(64 + ((r - l) * 63) / m);
 }
 
 static void chan_release(Voice *v) {
@@ -496,6 +528,7 @@ static inline void advance_voice(Voice *v, uint32_t dt) {
 }
 
 /* ---- 200 Hz Timer 1 IRQ ---- */
+volatile uint32_t g_nds_spu_irq_clk = 0;
 static ITCM_CODE void spu_tick_irq(void) {
     uint32_t now = cpuGetTiming();
     uint32_t dt = now - s_last_clk;
@@ -519,15 +552,17 @@ static ITCM_CODE void spu_tick_irq(void) {
             chan_release(v);
             continue;
         }
-        if (v->wpos < v->rpos) v->wpos = v->rpos;
-        fill_ring(v, s_ring[(int)v->ch], v->rpos + lead_of(v->rate));
         {
             uint8_t vol, pan;
             hw_levels(v, &vol, &pan);
             int dv = (int)vol - (int)v->hw_vol;
-            if (vol == 0 || dv >= 2 || dv <= -2) { soundSetVolume(v->ch, vol); v->hw_vol = vol; }
+            if (vol != v->hw_vol && (vol == 0 || dv >= 2 || dv <= -2)) { soundSetVolume(v->ch, vol); v->hw_vol = vol; }
             int dp = (int)pan - (int)v->hw_pan;
             if (dp >= 2 || dp <= -2) { soundSetPan(v->ch, pan); v->hw_pan = pan; }
+            if (v->wpos < v->rpos) v->wpos = v->rpos;
+            if (vol > 0 || v->hw_vol > 0 || v->phase == PHASE_ATTACK) {
+                fill_ring(v, s_ring[(int)v->ch], v->rpos + lead_of(v->rate));
+            }
         }
     }
 
@@ -568,6 +603,7 @@ static ITCM_CODE void spu_tick_irq(void) {
             s_xa_idle = 0;
         }
     }
+    g_nds_spu_irq_clk += (cpuGetTiming() - now);
 }
 
 /* ---- Channel allocator ---- */

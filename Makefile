@@ -75,7 +75,31 @@ $(BUILD)/obj/nds/%.o: %.S
 $(BUILD)/obj/nds/src/nds/gpu_nds.o $(BUILD)/obj/nds/src/nds/gpu_tex_nds.o $(BUILD)/obj/nds/src/nds/gte_nds.o $(BUILD)/obj/nds/src/nds/spu_nds.o: NDS_CFLAGS += -marm
 
 # Hot Elysium 3D math/render TUs compiled with -O2
-$(BUILD)/obj/game/src/render/model_drawing.o $(BUILD)/obj/game/src/render/player_model_drawing.o $(BUILD)/obj/port90/src/port/ps1_library/library_math.o: GAME_CFLAGS += -O2
+$(BUILD)/obj/game/src/render/model_drawing.o \
+$(BUILD)/obj/game/src/render/player_model_drawing.o \
+$(BUILD)/obj/game/src/render/map_drawing.o \
+$(BUILD)/obj/game/src/render/map_drawing_10.o \
+$(BUILD)/obj/game/src/render/map_drawing_2.o \
+$(BUILD)/obj/game/src/render/model_part_transforms.o \
+$(BUILD)/obj/game/src/render/entity_point_culling.o \
+$(BUILD)/obj/game/src/render/point_projection.o \
+$(BUILD)/obj/game/src/render/point_projection_2.o \
+$(BUILD)/obj/game/src/render/map_drawing_4.o \
+$(BUILD)/obj/game/src/render/map_drawing_5.o \
+$(BUILD)/obj/game/src/render/map_drawing_6.o \
+$(BUILD)/obj/game/src/render/map_cell_columns.o \
+$(BUILD)/obj/game/src/render/animation_decode.o \
+$(BUILD)/obj/game/src/render/animation_pose.o \
+$(BUILD)/obj/game/src/render/animation_playback.o \
+$(BUILD)/obj/game/src/render/player_drawing.o \
+$(BUILD)/obj/game/src/render/player_drawing_2.o \
+$(BUILD)/obj/game/src/render/shadows.o \
+$(BUILD)/obj/game/src/render/background_layers.o \
+$(BUILD)/obj/port90/src/port/ps1_library/matrices.o \
+$(BUILD)/obj/port90/src/port/ps1_library/angles.o \
+$(BUILD)/obj/port90/src/port/ps1_library/square_roots.o \
+$(BUILD)/obj/port90/src/port/ps1_library/memory_copy_and_fill.o \
+$(BUILD)/obj/port90/src/port/ps1_library/library_math.o: GAME_CFLAGS += -marm -O2
 
 # Stage 1: compile all .o files and collect symbol table
 $(BUILD)/nm_all.txt: $(ALL_GAME_OBJS) $(PORT_OBJS) $(NDS_OBJS)

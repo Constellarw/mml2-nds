@@ -821,6 +821,9 @@ void DrawSimpleModel(Model *entity, uint8_t *modelData)
 }
 
 /* 0x80025B74 */
+#ifdef __NDS__
+__attribute__((section(".itcm"), long_call))
+#endif
 void DrawMeshWithFog(uint32_t *mesh, uint8_t *modelData, uint32_t *textures)
 {
     /* The locals are reused as in DrawMesh; in also points at the fog colors once the corners are projected. */

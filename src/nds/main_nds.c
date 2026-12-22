@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include "game_platform/game_prefix.h"
 /* MML2-NDS main entry point (Nintendo DS mode: ARM9 67 MHz, 4 MB RAM, R4 flashcard).
  * Reuses Elysium's native C memory model (no 2 MB ps1ram arena) + dynamic .dsl overlays. */
@@ -95,7 +96,16 @@ extern uint32_t g_nds_vblanks;
 extern uint32_t g_nds_loadimg_calls;
 extern uint32_t g_nds_loadimg_px;
 static uint32_t s_prof_coop, s_prof_msg, s_prof_pal, s_prof_draw, s_prof_pres;
-static inline uint32_t prof_now(void) { return g_nds_vblanks * 263u + (uint32_t)REG_VCOUNT; }
+static uint32_t s_prof_aux;
+extern volatile uint32_t g_nds_spu_irq_clk;
+static inline uint32_t prof_now(void) {
+    uint32_t vb1 = g_nds_vblanks;
+    uint32_t vc = (uint32_t)REG_VCOUNT;
+    uint32_t vb2 = g_nds_vblanks;
+    if (vb1 != vb2) vc = (uint32_t)REG_VCOUNT;
+    uint32_t off = (vc >= 192u) ? (vc - 192u) : (vc + 71u);
+    return vb2 * 263u + off;
+}
 int nds_current_stage_id(void) { return (int)g_gameplayState.location.bytes.stage; }
 
 void mml2_game_start(void) {
@@ -124,6 +134,7 @@ void mml2_game_frame(void) {
     ContinueDoorArrival();
     uint32_t t0 = prof_now();
     RunCooperativeTasks();
+    uint32_t t0b = prof_now();
     ProcessPendingDatLoads();
     nds_disc_tick_stream();
     CommitDirtyVramStagingRows();
@@ -151,11 +162,22 @@ void mml2_game_frame(void) {
     nds_gpu_present_frame();
     nds_spu_tick();
     uint32_t t5 = prof_now();
-    s_prof_coop += t1 - t0;
+    s_prof_coop += t0b - t0;
+    s_prof_aux  += t1 - t0b;
     s_prof_msg  += t2 - t1;
     s_prof_pal  += t3 - t2;
     s_prof_draw += t4 - t3;
     s_prof_pres += t5 - t4;
+}
+
+/* Debug telemetry only: message-box script pointers can hold non-pointer values
+ * (e.g. 0x00078CFD during the St:02 opening), and dereferencing them data-aborts the ARM9. */
+static unsigned nds_script_byte(const uint8_t *p, unsigned i) {
+    uintptr_t a = (uintptr_t)p;
+    if (!p) return 0xFFu;
+    if (!((a >= 0x02000000u && a < 0x02400000u) || (a >= 0x02FF0000u && a < 0x03000000u) ||
+          (a >= 0x01000000u && a < 0x01008000u))) return 0xEEu;
+    return (unsigned)p[i];
 }
 
 int main(void) {
@@ -231,16 +253,18 @@ int main(void) {
             printf("Fl:%08lX Ev:%u/%u/%u F:%u\n", (unsigned long)g_mainFlowStateAll, (unsigned)g_eventScene.phase, (unsigned)g_eventScene.step, (unsigned)g_eventScene.cueTime, (unsigned)g_screenFadeLevel);
             (void)last_li;
             (void)last_px;
-            printf("P:%04X X:%d Z:%d L:%X D:%u/%u/%u\n", (unsigned)g_controller0.held, (int)g_player.position.components.x.parts.units, (int)g_player.position.components.z.parts.units, (unsigned)g_player.controlLock, (unsigned)g_dialogueEvent.active, (unsigned)g_dialogueEvent.state, (unsigned)g_dialogueEvent.phase);
+            printf("P:%04X X:%d Z:%d L:%X   \n", (unsigned)g_controller0.held, (int)g_player.position.components.x.parts.units, (int)g_player.position.components.z.parts.units, (unsigned)g_player.controlLock);
             uint32_t n = df ? df : 1u;
-            printf("M0:%X op:%u sc:%02X/%02X/%02X \n", (unsigned)GetMessageBoxStatus(0), (unsigned)g_messageBoxes[0].openPhase, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[0] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[1] : 0xFFu, g_messageBoxes[0].script ? (unsigned)g_messageBoxes[0].script[2] : 0xFFu);
-            printf("T c:%lu m:%lu p:%lu d:%lu w:%lu  \n", (unsigned long)(s_prof_coop/n), (unsigned long)(s_prof_msg/n), (unsigned long)(s_prof_pal/n), (unsigned long)(s_prof_draw/n), (unsigned long)(s_prof_pres/n));
+            printf("M0:%X op:%u sc:%02X/%02X/%02X \n", (unsigned)GetMessageBoxStatus(0), (unsigned)g_messageBoxes[0].openPhase, nds_script_byte(g_messageBoxes[0].script, 0), nds_script_byte(g_messageBoxes[0].script, 1), nds_script_byte(g_messageBoxes[0].script, 2));
+            uint32_t spu_clk = g_nds_spu_irq_clk; g_nds_spu_irq_clk = 0;
+            uint32_t spu_sl = (uint32_t)(((uint64_t)spu_clk * 15734ULL) / 33513982ULL) / n;
+            printf("T c:%lu x:%lu p:%lu d:%lu w:%lu s:%lu \n", (unsigned long)(s_prof_coop/n), (unsigned long)(s_prof_aux/n), (unsigned long)(s_prof_pal/n), (unsigned long)(s_prof_draw/n), (unsigned long)(s_prof_pres/n), (unsigned long)spu_sl);
             printf("VF:%X V:%4lu TD:%lu CD:%lu O:%lu \n", (unsigned)g_discVoicePlaybackFlags, (unsigned long)g_nds_last_verts, (unsigned long)g_nds_last_tex_drops, (unsigned long)g_nds_last_cap_drops, (unsigned long)dovl);
             extern uint32_t g_nds_spu_pages, g_nds_spu_kon, g_nds_spu_drops, g_playingStreamChannels;
             extern uint32_t g_nds_bgm_kon, g_nds_sfx_kon, g_nds_bgm_maxv, g_nds_bgm_maxp, g_nds_bgm_addr, g_nds_bgm_rate;
             printf("SPU P:%3lu B:%lu S:%lu D:%lu M:%X \n", (unsigned long)g_nds_spu_pages, (unsigned long)g_nds_bgm_kon, (unsigned long)g_nds_sfx_kon, (unsigned long)g_nds_spu_drops, (unsigned)g_playingStreamChannels);
             (void)g_nds_bgm_maxp; (void)g_nds_bgm_addr; (void)g_nds_bgm_rate;
-            s_prof_coop = s_prof_msg = s_prof_pal = s_prof_draw = s_prof_pres = 0;
+            s_prof_coop = s_prof_aux = s_prof_msg = s_prof_pal = s_prof_draw = s_prof_pres = 0;
         }
     }
     return 0;

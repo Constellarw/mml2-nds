@@ -75,6 +75,7 @@ void DrawFarFoggedMapTile(int cellX, int cellZ, short tile)
     polygon->tileUvs[1] += 0x1f001f00;
     polygon->cornerOrder.word = g_tileCornerOrders[g_tileCornerOrderIndex].word;
     polygon->z >>= 2;
+    if (polygon->z > 0x0FFF) polygon->z = 0x0FFF;
     g_tilePolygonUvs[0] = g_tileCornerUv(g_tileCornerIndex(0));
     g_tilePolygonUvs[1] = g_tileCornerUv(g_tileCornerIndex(1));
     g_tilePolygonUvs[2] = g_tileCornerUv(g_tileCornerIndex(2));

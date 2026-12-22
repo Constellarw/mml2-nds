@@ -1,8 +1,10 @@
 #include "gpu_tex_nds.h"
 
 #include "nds_sdk.h"
-void nds_gx_tex_format(u32 v);
-void nds_gx_pal_format(u32 v);
+extern u32 g_nds_tex_format;
+extern u32 g_nds_pal_format;
+#define nds_gx_tex_format(v) (g_nds_tex_format = (v))
+#define nds_gx_pal_format(v) (g_nds_pal_format = (v))
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -18,7 +20,7 @@ void nds_gx_pal_format(u32 v);
 
 /* a unit is 4 KiB: 32 rows (a band) of a 4bpp page. An entry holds a run of bands, as many as the polygons that use it
  * sample (v range), times the width: 4bpp 1, 8bpp 2, 15bpp n units a band. */
-#define SLOTS_PER_HALF 64u
+#define SLOTS_PER_HALF 128u
 #define SLOT_BYTES 0x1000u
 #define BAND_ROWS 32u
 #define LCD_TEX_BASE 0x06800000u            /* A, B, C, D are contiguous in LCD mode */
@@ -47,6 +49,7 @@ typedef struct {
 
 typedef struct {
     u16 clut;
+    u16 zmask;    /* 4bpp: bit i set iff CLUT entry i == 0x0000 */
     u8 valid;
     u8 t0;        /* entry 0 is 0x0000: index 0 transparent */
     u32 gen;
@@ -55,12 +58,42 @@ typedef struct {
 } PalEntry;
 
 static u16 *s_tile[TILES_X * TILES_Y];
+static u16 s_tile_nib_mask[TILES_X * TILES_Y];
+static u32 s_tile_nib_gen[TILES_X * TILES_Y];
 static u32 s_region_gen[REGIONS];
+
+static u16 page_band_nib_mask(u8 cx, u8 cy, u32 lo, u32 hi) {
+    u32 reg = (u32)cy * 16u + cx;
+    u32 rg = s_region_gen[reg];
+    u16 mask = 0;
+    for (u32 tr = lo * 2u; tr <= hi * 2u + 1u; tr++) {
+        u32 ti = ((u32)cy * 16u + tr) * TILES_X + cx;
+        if (rg == 0u || s_tile_nib_gen[ti] != rg) {
+            u16 m = 0;
+            const u32 *t = (const u32 *)s_tile[ti];
+            if (t) {
+                for (u32 k = 0; k < TILE_HW / 2u; k++) {
+                    u32 w = t[k];
+                    m |= (u16)((1u << (w & 15u)) | (1u << ((w >> 4) & 15u)) |
+                               (1u << ((w >> 8) & 15u)) | (1u << ((w >> 12) & 15u)) |
+                               (1u << ((w >> 16) & 15u)) | (1u << ((w >> 20) & 15u)) |
+                               (1u << ((w >> 24) & 15u)) | (1u << (w >> 28)));
+                    if (m == 0xFFFFu) break;
+                }
+            }
+            s_tile_nib_mask[ti] = m;
+            s_tile_nib_gen[ti] = rg;
+        }
+        mask |= s_tile_nib_mask[ti];
+        if (mask == 0xFFFFu) break;
+    }
+    return mask;
+}
 static u32 s_global_gen;
 
-static TexSlot s_ts[2][SLOTS_PER_HALF];
-static PalEntry s_p4[2][PAL4_ENTRIES];
-static PalEntry s_p8[2][PAL8_ENTRIES];
+static TexSlot s_ts[1][SLOTS_PER_HALF];
+static PalEntry s_p4[1][PAL4_ENTRIES];
+static PalEntry s_p8[1][PAL8_ENTRIES];
 typedef struct { u8 cur_mask, prev_mask; u32 cur_frame, prev_frame; } PageHull;
 static PageHull s_hull[2][32];
 static u32 s_age;
@@ -224,27 +257,21 @@ static inline void write_pixel(u32 x, u32 y, u16 px) {
 /* ---- banks ---------------------------------------------------------------- */
 
 static void map_half_tex(int half) {
-    if (half == 0) {
-        vramSetBankA(VRAM_A_TEXTURE_SLOT0);
-        vramSetBankB(VRAM_B_TEXTURE_SLOT1);
-        vramSetBankF(VRAM_F_TEX_PALETTE_SLOT0);
-    } else {
-        vramSetBankC(VRAM_C_TEXTURE_SLOT2);
-        vramSetBankD(VRAM_D_TEXTURE_SLOT3);
-        vramSetBankG(VRAM_G_TEX_PALETTE_SLOT1);
-    }
+    (void)half;
+    vramSetBankA(VRAM_A_TEXTURE_SLOT0);
+    vramSetBankB(VRAM_B_TEXTURE_SLOT1);
+    vramSetBankC(VRAM_C_TEXTURE_SLOT2);
+    vramSetBankD(VRAM_D_TEXTURE_SLOT3);
+    vramSetBankF(VRAM_F_TEX_PALETTE_SLOT0);
 }
 
 static void map_half_lcd(int half) {
-    if (half == 0) {
-        vramSetBankA(VRAM_A_LCD);
-        vramSetBankB(VRAM_B_LCD);
-        vramSetBankF(VRAM_F_LCD);
-    } else {
-        vramSetBankC(VRAM_C_LCD);
-        vramSetBankD(VRAM_D_LCD);
-        vramSetBankG(VRAM_G_LCD);
-    }
+    (void)half;
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    vramSetBankC(VRAM_C_LCD);
+    vramSetBankD(VRAM_D_LCD);
+    vramSetBankF(VRAM_F_LCD);
 }
 
 /* Uploads requested while the swap is still pending are queued and run once it has happened (at a later bind or
@@ -256,14 +283,14 @@ typedef struct {
     u32 off, ncolors;
 } PendingUpload;
 
-#define PENDING_MAX 96u
+#define PENDING_MAX 256u
 static PendingUpload s_pend[PENDING_MAX];
 static u32 s_pend_n;
 
 static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 remap);
 static void upload_pal(int half, u32 off, u16 clut, u32 ncolors);
 
-static inline int swap_done(void) {
+static inline __attribute__((unused)) int swap_done(void) {
     return !s_swap_pending || (!g_flush_deferred && s_hw_vb != s_flush_vb && !(GFX_STATUS & (1u << 27)));
 }
 
@@ -271,34 +298,95 @@ static inline int swap_done(void) {
  * last flush (the half was the shown one until then). */
 static void ensure_back_lcd(void);
 
+
+#define VRAM_STAGE_WORDS 8192u /* 32 KiB staging buffer for batched VBlank-safe LCD writes */
+#define VRAM_OP_MAX 256u
+typedef struct {
+    u32 *dst;
+    const u32 *src;
+    u32 words;
+} VramOp;
+static u32 s_vram_stage[VRAM_STAGE_WORDS];
+static VramOp s_vops[VRAM_OP_MAX];
+static u32 s_vop_n;
+static u32 s_stage_used;
+
+static void vram_flush_ops(void) {
+    u32 idx = 0;
+    if (s_vop_n == 0u) {
+        return;
+    }
+    while (idx < s_vop_n) {
+        int ime = enterCriticalSection();
+        u32 vc = REG_VCOUNT;
+        if (vc >= 192u && vc < 211u) {
+            map_half_lcd(0);
+            while (idx < s_vop_n) {
+                VramOp *op = &s_vops[idx];
+                if (op->src) {
+                    memcpy(op->dst, op->src, op->words * 4u);
+                } else {
+                    memset(op->dst, 0, op->words * 4u);
+                }
+                idx++;
+                if (REG_VCOUNT >= 211u) {
+                    break;
+                }
+            }
+            map_half_tex(0);
+            leaveCriticalSection(ime);
+            continue;
+        }
+        leaveCriticalSection(ime);
+        s_st.swap_waits++;
+        swiWaitForVBlank();
+    }
+    s_vop_n = 0;
+    s_stage_used = 0;
+}
+
+static u32 *vram_stage_alloc(u32 words) {
+    if (s_vop_n >= VRAM_OP_MAX || s_stage_used + words > VRAM_STAGE_WORDS) {
+        vram_flush_ops();
+    }
+    u32 *p = s_vram_stage + s_stage_used;
+    s_stage_used += words;
+    return p;
+}
+
+static void vram_queue_op(u32 *dst, const u32 *src, u32 words) {
+    if (words == 0u) {
+        return;
+    }
+    if (s_vop_n >= VRAM_OP_MAX) {
+        vram_flush_ops();
+    }
+    s_vops[s_vop_n].dst = dst;
+    s_vops[s_vop_n].src = src;
+    s_vops[s_vop_n].words = words;
+    s_vop_n++;
+}
+
 static void run_pending(void) {
     u32 i;
     if (s_pend_n == 0u) {
         return;
     }
-    ensure_back_lcd();
     for (i = 0; i < s_pend_n; i++) {
         PendingUpload *p = &s_pend[i];
         if (p->kind == 0u) {
-            upload_page(s_back, p->slot, p->cx, p->cy, p->tp, p->n, p->vh, p->clut, p->remap);
+            upload_page(0, p->slot, p->cx, p->cy, p->tp, p->n, p->vh, p->clut, p->remap);
         } else {
-            upload_pal(s_back, p->off, p->clut, p->ncolors);
+            upload_pal(0, p->off, p->clut, p->ncolors);
         }
     }
+    vram_flush_ops();
     s_pend_n = 0;
 }
 
 static void queue_page(u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 remap) {
-    if (s_back_lcd || swap_done()) {
-        run_pending();
-        ensure_back_lcd();
-        upload_page(s_back, slot, cx, cy, tp, n, vh, clut, remap);
-        return;
-    }
     if (s_pend_n >= PENDING_MAX) {
         run_pending();
-        upload_page(s_back, slot, cx, cy, tp, n, vh, clut, remap);
-        return;
     }
     s_pend[s_pend_n].kind = 0;
     s_pend[s_pend_n].slot = (u8)slot;
@@ -313,16 +401,8 @@ static void queue_page(u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 
 }
 
 static void queue_pal(u32 off, u16 clut, u32 ncolors) {
-    if (s_back_lcd || swap_done()) {
-        run_pending();
-        ensure_back_lcd();
-        upload_pal(s_back, off, clut, ncolors);
-        return;
-    }
     if (s_pend_n >= PENDING_MAX) {
         run_pending();
-        upload_pal(s_back, off, clut, ncolors);
-        return;
     }
     s_pend[s_pend_n].kind = 1;
     s_pend[s_pend_n].off = off;
@@ -331,7 +411,7 @@ static void queue_pal(u32 off, u16 clut, u32 ncolors) {
     s_pend_n++;
 }
 
-static void ensure_back_lcd(void) {
+static __attribute__((unused)) void ensure_back_lcd(void) {
     if (s_back_lcd) {
         return;
     }
@@ -370,6 +450,7 @@ void ntex_reset(void) {
     memset(s_p4, 0, sizeof(s_p4));
     memset(s_p8, 0, sizeof(s_p8));
     memset(s_hull, 0, sizeof(s_hull));
+    memset(s_tile_nib_gen, 0, sizeof(s_tile_nib_gen));
     for (i = 0; i < REGIONS; i++) {
         s_region_gen[i]++;
     }
@@ -605,11 +686,15 @@ static u32 page_gen(u8 cx, u8 cy, u8 n) {
 /* PS1 texture window (GP0 E2): the texels of the window rectangle, w x h with w = 8 << (n >> 5), h = 8 << (vh >> 5), from
  * page texel (8 * (n & 31), 8 * (vh & 31)), as a small texture the DS repeats in s and t like the PS1 wraps u and v. */
 static void upload_window(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
-    u16 *d = (u16 *)slot_lcd(half, slot);
+    u32 *dst = slot_lcd(half, slot);
     const u32 w = 8u << (n >> 5), h = 8u << (vh >> 5), ox = (u32)(n & 31u) * 8u, oy = (u32)(vh & 31u) * 8u;
     const u32 bx = (u32)cx * 64u, by = (u32)cy * 256u;
+    const u32 row_hw = tp == 4u ? (w >> 2) : tp == 5u ? (w >> 1) : w;
     u32 x, y;
     for (y = 0; y < h; y++) {
+        u32 wwords = (row_hw + 1u) >> 1;
+        u32 *st = vram_stage_alloc(wwords);
+        u16 *d = (u16 *)st;
         const u16 vy = (u16)((by + ((oy + y) & 255u)) & 511u);
         if (tp == 4u) {
             for (x = 0; x < w; x += 4u) {
@@ -637,6 +722,7 @@ static void upload_window(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh) 
                 *d++ = c ? (u16)(c | 0x8000u) : 0u;
             }
         }
+        vram_queue_op(dst + y * (row_hw >> 1), st, wwords);
     }
     s_st.tex_uploads++;
     s_st.tex_upload_bytes += w * h * (tp == 4u ? 1u : tp == 5u ? 2u : 4u) / 2u;
@@ -656,6 +742,21 @@ static void build_zero_remap(u16 clut, u32 ncolors, u8 *map) {
         }
     }
     if (c0 != 0u && firstz != 0u) {
+        map[0] = (u8)firstz;
+    }
+}
+
+static void build_zero_remap_mask16(u16 zmask, u8 *map) {
+    u32 i, firstz = 0;
+    for (i = 0; i < 16u; i++) {
+        if (zmask & (1u << i)) {
+            if (i > 0u && firstz == 0u) firstz = i;
+            map[i] = 0u;
+        } else {
+            map[i] = (u8)i;
+        }
+    }
+    if (!(zmask & 1u) && firstz != 0u) {
         map[0] = (u8)firstz;
     }
 }
@@ -683,110 +784,115 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
             if (b5 > mx) mx = b5;
             amap[k] = (u8)((((mx * 7u + 7u) / 31u) << 5) | k);
         }
-        for (r = r0; r < r1; r++) {
-            const u16 *t = s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + cx];
-            u16 *dd = (u16 *)(d8 + (r - r0) * 256u);
-            if (t) {
-                t += (r & 15u) * 64u;
-                for (k = 0; k < 64u; k++) {
-                    u16 w = t[k];
-                    /* 16-bit VRAM writes: two output texels at a time */
-                    dd[2u * k] = (u16)(amap[w & 15u] | ((u16)amap[(w >> 4) & 15u] << 8));
-                    dd[2u * k + 1u] = (u16)(amap[(w >> 8) & 15u] | ((u16)amap[w >> 12] << 8));
+        (void)d8;
+        for (u32 rb = r0; rb < r1; rb += 8u) {
+            u32 r_end = rb + 8u < r1 ? rb + 8u : r1;
+            u32 wwords = (r_end - rb) * 64u;
+            u32 *st = vram_stage_alloc(wwords);
+            u16 *st16 = (u16 *)st;
+            for (r = rb; r < r_end; r++) {
+                const u16 *t = s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + cx];
+                u16 *dd = st16 + (r - rb) * 128u;
+                if (t) {
+                    t += (r & 15u) * 64u;
+                    for (k = 0; k < 64u; k++) {
+                        u16 w = t[k];
+                        dd[2u * k]      = (u16)(amap[w & 15u] | ((u16)amap[(w >> 4) & 15u] << 8));
+                        dd[2u * k + 1u] = (u16)(amap[(w >> 8) & 15u] | ((u16)amap[w >> 12] << 8));
+                    }
+                } else {
+                    for (k = 0; k < 128u; k++) dd[k] = 0;
                 }
-            } else {
-                for (k = 0; k < 128u; k++) dd[k] = 0;
             }
+            vram_queue_op(dst + (rb - r0) * 64u, st, wwords);
         }
     } else if (tp == 0u) {
-        /* 4bpp: 256 texels = 64 halfwords a row, one region; a tile is 16 whole rows of the slot */
+        /* 4bpp: 256 texels = 64 halfwords a row, one region; a tile is 16 whole rows (512 words = 2 KiB) */
         if (!remap) {
             for (band = r0 >> 4; band < (r1 >> 4); band++) {
                 const u32 *t = (const u32 *)s_tile[((u32)cy * 16u + band) * TILES_X + cx];
                 u32 *d = dst + (band - (r0 >> 4)) * (TILE_HW / 2u);
-                if (t) {
-                    for (k = 0; k < TILE_HW / 2u; k++) d[k] = t[k];
-                } else {
-                    for (k = 0; k < TILE_HW / 2u; k++) d[k] = 0;
-                }
+                vram_queue_op(d, t, TILE_HW / 2u);
             }
         } else {
             u8 map[16];
-            build_zero_remap(clut, 16u, map);
+            build_zero_remap_mask16(clut, map);
             for (band = r0 >> 4; band < (r1 >> 4); band++) {
                 const u32 *t = (const u32 *)s_tile[((u32)cy * 16u + band) * TILES_X + cx];
                 u32 *d = dst + (band - (r0 >> 4)) * (TILE_HW / 2u);
                 if (t) {
+                    u32 *st = vram_stage_alloc(TILE_HW / 2u);
                     for (k = 0; k < TILE_HW / 2u; k++) {
                         u32 w = t[k];
-                        u32 o = (u32)map[w & 15u] | ((u32)map[(w >> 4) & 15u] << 4) |
+                        st[k] = (u32)map[w & 15u] | ((u32)map[(w >> 4) & 15u] << 4) |
                                 ((u32)map[(w >> 8) & 15u] << 8) | ((u32)map[(w >> 12) & 15u] << 12) |
                                 ((u32)map[(w >> 16) & 15u] << 16) | ((u32)map[(w >> 20) & 15u] << 20) |
                                 ((u32)map[(w >> 24) & 15u] << 24) | ((u32)map[w >> 28] << 28);
-                        d[k] = o;
                     }
+                    vram_queue_op(d, st, TILE_HW / 2u);
                 } else {
-                    for (k = 0; k < TILE_HW / 2u; k++) d[k] = 0;
+                    vram_queue_op(d, NULL, TILE_HW / 2u);
                 }
             }
         }
     } else if (tp == 1u) {
-        /* 8bpp: 128*n texels = 64*n halfwords a row, n regions (1=128px, 2=256px) side by side */
-        if (!remap) {
-            for (r = r0; r < r1; r++) {
-                u32 *d = dst + (r - r0) * (32u * n);
+        u8 map[256];
+        if (remap) build_zero_remap(clut, 256u, map);
+        u32 row_w = 32u * n;
+        u32 batch = 512u / row_w;
+        for (u32 rb = r0; rb < r1; rb += batch) {
+            u32 r_end = rb + batch < r1 ? rb + batch : r1;
+            u32 wwords = (r_end - rb) * row_w;
+            u32 *st = vram_stage_alloc(wwords);
+            for (r = rb; r < r_end; r++) {
+                u32 *d = st + (r - rb) * row_w;
                 for (k = 0; k < n; k++) {
                     const u32 *t = (const u32 *)s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + ((cx + k) & 15u)];
                     u32 *dd = d + k * 32u;
                     u32 m;
                     if (t) {
                         t += (r & 15u) * 32u;
-                        for (m = 0; m < 32u; m++) dd[m] = t[m];
-                    } else {
-                        for (m = 0; m < 32u; m++) dd[m] = 0;
-                    }
-                }
-            }
-        } else {
-            u8 map[256];
-            build_zero_remap(clut, 256u, map);
-            for (r = r0; r < r1; r++) {
-                u32 *d = dst + (r - r0) * (32u * n);
-                for (k = 0; k < n; k++) {
-                    const u32 *t = (const u32 *)s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + ((cx + k) & 15u)];
-                    u32 *dd = d + k * 32u;
-                    u32 m;
-                    if (t) {
-                        t += (r & 15u) * 32u;
-                        for (m = 0; m < 32u; m++) {
-                            u32 w = t[m];
-                            dd[m] = (u32)map[w & 0xFFu] | ((u32)map[(w >> 8) & 0xFFu] << 8) |
-                                    ((u32)map[(w >> 16) & 0xFFu] << 16) | ((u32)map[w >> 24] << 24);
+                        if (!remap) {
+                            for (m = 0; m < 32u; m++) dd[m] = t[m];
+                        } else {
+                            for (m = 0; m < 32u; m++) {
+                                u32 w = t[m];
+                                dd[m] = (u32)map[w & 0xFFu] | ((u32)map[(w >> 8) & 0xFFu] << 8) |
+                                        ((u32)map[(w >> 16) & 0xFFu] << 16) | ((u32)map[w >> 24] << 24);
+                            }
                         }
                     } else {
                         for (m = 0; m < 32u; m++) dd[m] = 0;
                     }
                 }
             }
+            vram_queue_op(dst + (rb - r0) * row_w, st, wwords);
         }
     } else {
-        /* 15bpp: 64 * n texels a row from n regions; 0x0000 stays transparent, everything else opaque */
-        u16 *d16 = (u16 *)dst;
-        for (r = r0; r < r1; r++) {
-            for (k = 0; k < n; k++) {
-                const u16 *t = s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + ((cx + k) & 15u)];
-                u16 *dd = d16 + (r - r0) * 64u * n + k * 64u;
-                u32 m;
-                if (t) {
-                    t += (r & 15u) * 64u;
-                    for (m = 0; m < 64u; m++) {
-                        u16 px = t[m];
-                        dd[m] = px ? (u16)(px | 0x8000u) : 0u;
+        u32 row_w = 32u * n;
+        u32 batch = 512u / row_w;
+        for (u32 rb = r0; rb < r1; rb += batch) {
+            u32 r_end = rb + batch < r1 ? rb + batch : r1;
+            u32 wwords = (r_end - rb) * row_w;
+            u32 *st = vram_stage_alloc(wwords);
+            for (r = rb; r < r_end; r++) {
+                u16 *d16 = (u16 *)(st + (r - rb) * row_w);
+                for (k = 0; k < n; k++) {
+                    const u16 *t = s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + ((cx + k) & 15u)];
+                    u16 *dd = d16 + k * 64u;
+                    u32 m;
+                    if (t) {
+                        t += (r & 15u) * 64u;
+                        for (m = 0; m < 64u; m++) {
+                            u16 px = t[m];
+                            dd[m] = px ? (u16)(px | 0x8000u) : 0u;
+                        }
+                    } else {
+                        for (m = 0; m < 64u; m++) dd[m] = 0;
                     }
-                } else {
-                    for (m = 0; m < 64u; m++) dd[m] = 0;
                 }
             }
+            vram_queue_op(dst + (rb - r0) * row_w, st, wwords);
         }
     }
     s_st.tex_uploads++;
@@ -794,7 +900,7 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
 }
 
 #ifndef NDS_TEX_RESERVE
-#define NDS_TEX_RESERVE 1
+#define NDS_TEX_RESERVE 0
 #endif
 static u32 clut_gen(u16 clut, u32 ncolors);
 static u32 s_last_over_frame = 0x80000000u;
@@ -843,7 +949,7 @@ static void preframe_defrag(void) {
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
         if (!e->valid || !e->head) continue;
-        if (s_frame - e->frame > 4u) {
+        if (s_frame - e->frame > 60u) {
             u32 k, n = e->nslots;
             for (k = i; k < i + n && k < SLOTS_PER_HALF; k++) {
                 ts[k].valid = 0;
@@ -851,7 +957,7 @@ static void preframe_defrag(void) {
             }
             continue;
         }
-        if (e->tp < 2u) {
+        if (e->tp < 2u && (s_frame - e->frame >= 2u)) {
             u8 m = hull_recent_mask(e->cx, e->cy, e->tp);
             u32 elo = (u32)(e->vh >> 3), ehi = (u32)(e->vh & 7u);
             u32 clo = elo, chi = ehi;
@@ -865,7 +971,7 @@ static void preframe_defrag(void) {
                 for (j = 0; j < SLOTS_PER_HALF; j++) {
                     TexSlot *o = &ts[j];
                     if (j == i || !o->valid || !o->head) continue;
-                    if (o->cx == e->cx && o->cy == e->cy && o->tp == e->tp && o->nw == e->nw && o->remap == e->remap) {
+                    if (o->cx == e->cx && o->cy == e->cy && o->tp == e->tp && o->nw == e->nw && o->remap == e->remap && (!e->remap || o->clut == e->clut)) {
                         u32 olo = (u32)(o->vh >> 3), ohi = (u32)(o->vh & 7u);
                         if (olo <= ehi && ohi >= elo) { drop = 1; break; }
                     }
@@ -891,8 +997,7 @@ static void preframe_defrag(void) {
                 run = 0;
             }
         }
-        if ((max_run < 8u && total_free >= 4u && (SLOTS_PER_HALF - total_free) >= 40u) ||
-            (s_frame - s_last_over_frame <= 2u && max_run < 8u)) {
+        if (s_frame - s_last_over_frame <= 2u && max_run < 8u) {
             memset(ts, 0, sizeof(s_ts[0]));
         }
     }
@@ -920,12 +1025,12 @@ static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u
     i = 0;
     while (i < SLOTS_PER_HALF) {
         u32 rstart, rlen, pass;
-        if (ts[i].valid && ts[ts[i].owner].frame == s_frame) {
+        if (ts[i].valid && (s_frame - ts[ts[i].owner].frame <= 1u)) {
             i++;
             continue;
         }
         rstart = i;
-        while (i < SLOTS_PER_HALF && !(ts[i].valid && ts[ts[i].owner].frame == s_frame)) {
+        while (i < SLOTS_PER_HALF && !(ts[i].valid && (s_frame - ts[ts[i].owner].frame <= 1u))) {
             i++;
         }
         rlen = i - rstart;
@@ -1014,7 +1119,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u8 vh_orig, u16 clut, u8 r
     const u32 rows_units = tp == 0u ? 1u : tp == 3u ? 2u : (u32)n;
     u32 units;
     u32 gen = (tp == 3u) ? (page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u)
-            : remap      ? (page_gen(cx, cy, n) + clut_gen(clut, tp == 1u ? 256u : 16u) * 7u)
+            : (remap && tp == 1u) ? (page_gen(cx, cy, n) + clut_gen(clut, 256u) * 7u)
                          : page_gen(cx, cy, n);
     u32 i, best, hit = 0xFFFFFFFFu, hit_units = 0;
     u32 lo = (u32)(vh_orig >> 3), hi = (u32)(vh_orig & 7u);
@@ -1099,14 +1204,15 @@ static u32 clut_gen(u16 clut, u32 ncolors) {
 /* bit 0: has any 0x0000 transparent entry (index 0 transparent on DS).
  * bit 1: semi-transparent texels (STP bit 15) predominate.
  * bit 2: has a 0x0000 entry at index > 0 -> remap all 0x0000 indices to 0 and swap old index 0 to firstz. */
-static u8 clut_flags(u16 clut, u32 ncolors) {
+static u8 clut_flags(u16 clut, u32 ncolors, u16 *out_zmask) {
     u16 x = (u16)((u32)(clut & 0x3Fu) << 4), y = (u16)((clut >> 6) & 0x1FFu);
     u32 i, stp = 0, opaque = 0;
-    u16 c0 = ntex_read_pixel(x, y);
+    u16 c0 = ntex_read_pixel(x, y), zm = 0;
     u8 f = (c0 == 0u) ? 1u : 0u;
     for (i = 0; i < ncolors; i++) {
         u16 c = ntex_read_pixel((u16)((x + i) & 1023u), y);
         if (c == 0u) {
+            if (i < 16u) zm |= (u16)(1u << i);
             if (i > 0u) f |= (1u | 4u);
         } else if (c & 0x8000u) {
             stp++;
@@ -1115,13 +1221,15 @@ static u8 clut_flags(u16 clut, u32 ncolors) {
         }
     }
     if (stp != 0u && stp * 2u >= opaque) f |= 2u;
+    if (out_zmask) *out_zmask = zm;
     return f;
 }
 
 static void upload_pal(int half, u32 off, u16 clut, u32 ncolors) {
     u32 x = (u32)(clut & 0x3Fu) << 4;
     u32 y = (u32)(clut >> 6) & 0x1FFu;
-    u16 *d = pal_lcd(half, off);
+    u32 *st = vram_stage_alloc(ncolors >> 1);
+    u16 *d = (u16 *)st;
     u32 i, firstz = 0;
     u16 c0 = ntex_read_pixel((u16)x, (u16)y);
     for (i = 0; i < ncolors; i++) {
@@ -1133,11 +1241,12 @@ static void upload_pal(int half, u32 off, u16 clut, u32 ncolors) {
         d[firstz] = c0;
         d[0] = 0u;
     }
+    vram_queue_op((u32 *)pal_lcd(half, off), st, ncolors >> 1);
     s_st.pal_uploads++;
 }
 
 /* returns the palette byte offset inside the half, or -1 */
-static int get_pal(u16 clut, int is8, u8 *t0) {
+static int get_pal(u16 clut, int is8, u8 *t0, u16 *out_zmask) {
     u32 gen = clut_gen(clut, is8 ? 256u : 16u);
     if (!is8) {
         PalEntry *p = s_p4[s_back];
@@ -1149,13 +1258,14 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             PalEntry *e = &p[idx];
             if (e->valid && e->clut == clut) {
                 if (e->gen != gen) {
-                                        queue_pal(idx * 32u, clut, 16u);
-                    e->t0 = clut_flags(clut, is8 ? 256u : 16u);
+                    queue_pal(idx * 32u, clut, 16u);
+                    e->t0 = clut_flags(clut, 16u, &e->zmask);
                     e->gen = gen;
                 }
                 e->age = ++s_age;
                 e->frame = s_frame;
                 *t0 = e->t0;
+                if (out_zmask) *out_zmask = e->zmask;
                 return (int)(idx * 32u);
             }
             if (!e->valid) {
@@ -1163,7 +1273,7 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
                     victim = idx;
                     vage = 0u;
                 }
-            } else if (e->frame != s_frame && e->age < vage) {
+            } else if ((s_frame - e->frame) > 1u && e->age < vage) {
                 victim = idx;
                 vage = e->age;
             }
@@ -1177,9 +1287,10 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
         p[victim].gen = gen;
         p[victim].age = ++s_age;
         p[victim].frame = s_frame;
-                queue_pal(victim * 32u, clut, 16u);
-        p[victim].t0 = clut_flags(clut, is8 ? 256u : 16u);
+        queue_pal(victim * 32u, clut, 16u);
+        p[victim].t0 = clut_flags(clut, 16u, &p[victim].zmask);
         *t0 = p[victim].t0;
+        if (out_zmask) *out_zmask = p[victim].zmask;
         return (int)(victim * 32u);
     } else {
         PalEntry *p = s_p8[s_back];
@@ -1188,13 +1299,14 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             PalEntry *e = &p[k];
             if (e->valid && e->clut == clut) {
                 if (e->gen != gen) {
-                                        queue_pal(PAL8_BASE + k * 512u, clut, 256u);
-                    e->t0 = clut_flags(clut, is8 ? 256u : 16u);
+                    queue_pal(PAL8_BASE + k * 512u, clut, 256u);
+                    e->t0 = clut_flags(clut, 256u, &e->zmask);
                     e->gen = gen;
                 }
                 e->age = ++s_age;
                 e->frame = s_frame;
                 *t0 = e->t0;
+                if (out_zmask) *out_zmask = e->zmask;
                 return (int)(PAL8_BASE + k * 512u);
             }
             if (!e->valid) {
@@ -1202,7 +1314,7 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
                     victim = k;
                     vage = 0u;
                 }
-            } else if (e->frame != s_frame && e->age < vage) {
+            } else if ((s_frame - e->frame) > 1u && e->age < vage) {
                 victim = k;
                 vage = e->age;
             }
@@ -1216,14 +1328,13 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
         p[victim].gen = gen;
         p[victim].age = ++s_age;
         p[victim].frame = s_frame;
-                queue_pal(PAL8_BASE + victim * 512u, clut, 256u);
-        p[victim].t0 = clut_flags(clut, is8 ? 256u : 16u);
+        queue_pal(PAL8_BASE + victim * 512u, clut, 256u);
+        p[victim].t0 = clut_flags(clut, 256u, &p[victim].zmask);
         *t0 = p[victim].t0;
+        if (out_zmask) *out_zmask = p[victim].zmask;
         return (int)(PAL8_BASE + victim * 512u);
     }
 }
-
-static int get_pal(u16 clut, int is8, u8 *t0);
 
 /* lowest set bit of a 5-bit window mask as a size: mask 0x1C (texels 32..255 replaced) keeps u & 31, a 32-texel window */
 static u32 win_log2(u32 mask) {
@@ -1243,7 +1354,7 @@ static int bind_window(u8 tp, u8 cx, u8 cy, u16 clut, u32 tw, int *voff, int *se
     u8 t0 = 0;
     u32 tex;
     if (tp != 2u) {
-        pal = get_pal(clut, tp == 1u, &t0);
+        pal = get_pal(clut, tp == 1u, &t0, NULL);
         if (pal < 0) return 0;
     }
     slot = get_window(cx, cy, wtp, n, vh);
@@ -1265,7 +1376,7 @@ static int bind_window(u8 tp, u8 cx, u8 cy, u16 clut, u32 tw, int *voff, int *se
 #define NDS_A3I5 1
 #endif
 
-#define BIND_CACHE 64u
+#define BIND_CACHE 256u
 typedef struct { u32 key, gen, frame, tex, pal; s16 voff; u8 semi; } BindCache;
 static BindCache s_bc[BIND_CACHE];
 
@@ -1277,6 +1388,7 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
     u32 key;
     int slot, pal = 0;
     u8 t0 = 0;
+    u16 zmask = 0;
     u8 vh_orig = (u8)(((vmin / BAND_ROWS) << 3) | (vmax / BAND_ROWS)), vh = vh_orig, got_vh = 7u;
     u32 tex;
 
@@ -1331,7 +1443,7 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
         }
     }
     if (tp != 2u) {
-        pal = get_pal(clut, tp == 1u, &t0);
+        pal = get_pal(clut, tp == 1u, &t0, &zmask);
         if (pal < 0) {
             return 0;
         }
@@ -1340,7 +1452,18 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
             n = 1u;
         }
     }
-    slot = get_page(cx, cy, tp, n, vh, vh_orig, clut, (u8)((tp < 2u && (t0 & 4u)) ? 1u : 0u), &got_vh);
+    {
+        u8 remap = (u8)((tp < 2u && (t0 & 4u)) ? 1u : 0u);
+        if (remap && tp == 0u) {
+            /* Only remap if the actual 4bpp texels in this band use a zero-CLUT index > 0
+             * (or use index 0 when CLUT[0] != 0 and was swapped to firstz). */
+            u16 used_m = page_band_nib_mask(cx, cy, (u32)(vh >> 3), (u32)(vh & 7u));
+            u16 affected = (u16)(zmask & ~1u);
+            if (!(zmask & 1u)) affected |= 1u;
+            if ((used_m & affected) == 0u) remap = 0u;
+        }
+        slot = get_page(cx, cy, tp, n, vh, vh_orig, (tp == 0u && remap) ? zmask : clut, remap, &got_vh);
+    }
     if (slot < 0) {
         return 0;
     }
@@ -1426,8 +1549,8 @@ void ntex_before_flush(void) {
 
 void ntex_after_flush(void) {
     s_flush_vb = s_hw_vb;
-    s_swap_pending = 1;
-    s_back ^= 1;
+    s_swap_pending = 0;
+    s_back = 0;
     s_frame++;
     s_lb_key = 0xFFFFFFFFu;
     preframe_defrag();

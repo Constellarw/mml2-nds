@@ -315,7 +315,7 @@ def cmd_partition(args):
                 c["RESIDENT"] += 100000
         for a_hex in addr_re.findall(txt):
             c[region_of_addr(int(a_hex, 16))] += 1
-        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c", "src/scene/events/stage_53_event_62.c", "src/scene/state_runners_2.c", "src/entity/effects/stage_units.c", "src/system/empty_functions.c", "src/entity/objects/flutter_fire_2.c", "src/entity/objects/flutter_explosion_fire_2.c"):
+        if rel in ("src/scene/event_scene_runners_data.c", "src/scene/event_scene_timelines_data.c", "src/scene/state_runners_data.c", "src/scene/scene_transition_data.c", "src/scene/area_loading_data.c", "src/scene/events/stage_53_event_62.c", "src/scene/state_runners_2.c", "src/entity/effects/stage_units.c", "src/system/empty_functions.c", "src/entity/objects/flutter_fire_2.c", "src/entity/objects/flutter_explosion_fire_2.c", "src/entity/machines/bonne_tank.c", "src/entity/objects/stalactite.c", "src/scene/state_runners.c"):
             file_reg[rel] = "RESIDENT"
         else:
             file_reg[rel] = c.most_common(1)[0][0] if c else "UNKNOWN"
@@ -377,6 +377,24 @@ def cmd_partition(args):
             for r2 in stage_files_set:
                 if game_undefs[r2] & data_syms:
                     file_st_bins[r2] |= file_st_bins[r]
+
+    # Propagate stage ownership to StartEventScene(EVENT_SCENE_*_XX) event files so running a stage's
+    # event scene (e.g. St:08 CalincaEvent4F / CalincaEvent55) never falls back to st00 and evicts the stage.
+    ev_call_re = re.compile(r"StartEventScene\s*\(\s*(?:EVENT_SCENE_[A-Z0-9_]*_([0-9A-Fa-f]{2})|0x([0-9A-Fa-f]{1,2}))\s*\)")
+    ev_file_re = re.compile(r"^src/scene/events/.*_event_([0-9a-f]{2})(?:_[0-9]+)?(?:_data)?\.c$")
+    ev_files_by_hex = collections.defaultdict(list)
+    for r in game_srcs:
+        m_ev = ev_file_re.match(r)
+        if m_ev:
+            ev_files_by_hex[m_ev.group(1).lower()].append(r)
+    for r in list(stage_files_set):
+        if not file_st_bins[r]:
+            continue
+        rtxt = (elysium / r).read_text(encoding="utf-8", errors="ignore")
+        for m1, m2 in ev_call_re.findall(rtxt):
+            hx = (m1 or m2).lower().zfill(2)
+            for evr in ev_files_by_hex.get(hx, ()):
+                file_st_bins[evr] |= file_st_bins[r]
 
     # Fixed-point promotion of any RESIDENT/RT -> non-RESIDENT DATA reference
     resident_srcs = sorted(r for r in game_srcs if file_reg[r] == "RESIDENT")

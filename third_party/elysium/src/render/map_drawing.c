@@ -15,6 +15,9 @@
 #include "render_functions.h"
 
 /* 0x8002C760 */
+#ifdef __NDS__
+__attribute__((section(".itcm"), long_call))
+#endif
 void SetMapPieceDetailLevel(int cellX, int cellZ, short cell, short *spot)
 {
     MapPiece *piece;
@@ -218,6 +221,7 @@ void DrawFarMapTile(int cellX, int cellZ, short attr)
     w->tileUvs[1] += 0x1f001f00;
     w->cornerOrder.word = g_tileCornerOrders[g_tileCornerOrderIndex].word;
     w->z >>= 2;
+    if (w->z > 0x0FFF) w->z = 0x0FFF;
     g_tilePolygonUvs[0] = g_tileCornerUv(g_tileCornerIndex(0));
     g_tilePolygonUvs[1] = g_tileCornerUv(g_tileCornerIndex(1));
     g_tilePolygonUvs[2] = g_tileCornerUv(g_tileCornerIndex(2));
@@ -379,6 +383,7 @@ void DrawNearMapTile(int cellX, int cellZ, short attr)
     if (w->z < w->zz[3])
         w->z = w->zz[3];
     w->z >>= 2;
+    if (w->z > 0x0FFF) w->z = 0x0FFF;
     if (w->z < g_nearDrawDistance)
         return;
     w->tileUvs[0] = w->tileUvs[1] = g_mapTileUvs[attr & 0x1f];
@@ -560,6 +565,7 @@ void DrawNearFoggedMapTile(int cellX, int cellZ, short tile)
     if (polygon->z < polygon->zz[3])
         polygon->z = polygon->zz[3];
     polygon->z >>= 2;
+    if (polygon->z > 0x0FFF) polygon->z = 0x0FFF;
     if (polygon->z < g_nearDrawDistance)
         return;
     polygon->tileUvs[0] = polygon->tileUvs[1] = g_mapTileUvs[tile & 0x1f];
@@ -849,6 +855,7 @@ void DrawFarFoggedMapTileColorAdjusted(int cellX, int cellZ, short tile)
     polygon->tileUvs[1] += 0x1f001f00;
     polygon->cornerOrder.word = g_tileCornerOrders[g_tileCornerOrderIndex].word;
     polygon->z >>= 2;
+    if (polygon->z > 0x0FFF) polygon->z = 0x0FFF;
     g_tilePolygonUvs[0] = g_tileCornerUv(g_tileCornerIndex(0));
     g_tilePolygonUvs[1] = g_tileCornerUv(g_tileCornerIndex(1));
     g_tilePolygonUvs[2] = g_tileCornerUv(g_tileCornerIndex(2));
@@ -2130,6 +2137,9 @@ void DrawFoggedMapMesh(uint32_t *strips)
 }
 
 /* 0x80033748 */
+#ifdef __NDS__
+__attribute__((section(".itcm"), long_call))
+#endif
 void DrawMapPolygonListFogged(uint32_t *strips)
 {
     MapDrawing *polygon;
@@ -3507,6 +3517,7 @@ void DrawNearFoggedMapTileColorAdjusted(int cellX, int cellZ, short tile)
         polygon->z = polygon->zz[3];
     }
     polygon->z >>= 2;
+    if (polygon->z > 0x0FFF) polygon->z = 0x0FFF;
     if (polygon->z < g_nearDrawDistance) {
         return;
     }

@@ -38,8 +38,10 @@ void *PacketAt(uint32_t place) {
 }
 
 /* ---- GX state ---- */
-static uint32_t s_tex_format = 0;
-static uint32_t s_pal_format = 0;
+DTCM_BSS uint32_t g_nds_tex_format = 0;
+DTCM_BSS uint32_t g_nds_pal_format = 0;
+#define s_tex_format g_nds_tex_format
+#define s_pal_format g_nds_pal_format
 static uint16_t s_cur_tpage = 0;
 static uint32_t s_cur_texwin = 0;
 static int16_t s_off_x = 0, s_off_y = 0;
@@ -52,6 +54,21 @@ static int32_t s_video_mode = 0;
 static int s_disp_mask = 0;
 static void (*s_vsync_cb)(void) = NULL;
 static volatile uint32_t s_vblank_count = 0;
+static uint32_t s_present_vb = 0xFFFFFFFFu;
+static uint32_t s_last_tex_fmt = 0xFFFFFFFFu;
+static uint32_t s_last_pal_fmt = 0xFFFFFFFFu;
+static uint32_t s_last_poly_fmt = 0xFFFFFFFFu;
+
+static inline void gx_set_tex(uint32_t tex, uint32_t pal) {
+    if (tex != s_last_tex_fmt) { GFX_TEX_FORMAT = tex; s_last_tex_fmt = tex; }
+    if (pal != s_last_pal_fmt) { GFX_PAL_FORMAT = pal; s_last_pal_fmt = pal; }
+}
+static inline void gx_set_notex(void) {
+    if (s_last_tex_fmt != 0u) { GFX_TEX_FORMAT = 0u; s_last_tex_fmt = 0u; }
+}
+static inline void gx_set_poly(uint32_t fmt) {
+    if (fmt != s_last_poly_fmt) { GFX_POLY_FORMAT = fmt; s_last_poly_fmt = fmt; }
+}
 
 uint32_t g_nds_last_polys = 0;
 uint32_t g_nds_last_verts = 0;
@@ -65,8 +82,8 @@ uint32_t g_nds_vblanks = 0;
 uint32_t g_nds_loadimg_calls = 0;
 uint32_t g_nds_loadimg_px = 0;
 
-void nds_gx_tex_format(u32 v) { s_tex_format = v; }
-void nds_gx_pal_format(u32 v) { s_pal_format = v; }
+void nds_gx_tex_format(u32 v) { g_nds_tex_format = v; }
+void nds_gx_pal_format(u32 v) { g_nds_pal_format = v; }
 
 extern void (*g_vblank_hook)(void);
 extern void ntex_flush_issued(void);
@@ -98,6 +115,14 @@ void nds_gpu_init(void) {
 }
 
 void nds_gpu_begin_frame(void) {
+    if (s_present_vb != 0xFFFFFFFFu) {
+        while (s_vblank_count == s_present_vb || (GFX_STATUS & (1u << 27))) {
+            swiWaitForVBlank();
+        }
+    }
+    s_last_tex_fmt = 0xFFFFFFFFu;
+    s_last_pal_fmt = 0xFFFFFFFFu;
+    s_last_poly_fmt = 0xFFFFFFFFu;
     s_frame_num++;
     g_nds_last_polys = s_poly_submitted;
     g_nds_last_verts = s_vtx_submitted;
@@ -116,9 +141,14 @@ void nds_gpu_begin_frame(void) {
 
 void nds_gpu_present_frame(void) {
     ntex_before_flush();
+    if (s_present_vb != 0xFFFFFFFFu && s_poly_submitted > 4u) {
+        while ((uint32_t)(s_vblank_count - s_present_vb) < 2u) {
+            swiWaitForVBlank();
+        }
+    }
     glFlush(0);
+    s_present_vb = s_vblank_count;
     ntex_after_flush();
-    swiWaitForVBlank();
 }
 
 void nds_gpu_upload_rect(int x, int y, int w, int h, const uint16_t *pixels) {
@@ -168,11 +198,20 @@ static inline int16_t next_poly_z(void) {
     return (int16_t)(-15800 + (int32_t)s_poly_submitted * 7);
 }
 
-static inline void emit_vtx(int16_t sx, int16_t sy, int16_t z) {
+static inline uint32_t pack_vtx_xy(int16_t sx, int16_t sy) {
     int32_t px = clamp_s32((int32_t)sx + (int32_t)s_off_x - (int32_t)s_draw_x, -2047, 2047);
     int32_t py = clamp_s32((int32_t)sy + (int32_t)s_off_y - (int32_t)s_draw_y, -2047, 2047);
-    GFX_VERTEX16 = ((uint32_t)(uint16_t)(py << 4) << 16) | (uint16_t)(px << 4);
+    return ((uint32_t)(uint16_t)(py << 4) << 16) | (uint16_t)(px << 4);
+}
+
+static inline void emit_vtx(int16_t sx, int16_t sy, int16_t z) {
+    GFX_VERTEX16 = pack_vtx_xy(sx, sy);
     GFX_VERTEX16 = (uint32_t)(uint16_t)z;
+    s_vtx_submitted++;
+}
+
+static inline void emit_vtx_xy(int16_t sx, int16_t sy) {
+    GFX_VERTEX_XY = pack_vtx_xy(sx, sy);
     s_vtx_submitted++;
 }
 
@@ -186,7 +225,7 @@ static inline void emit_vtx_dspx(int32_t dx, int32_t dy, int16_t z) {
     s_vtx_submitted++;
 }
 
-static int quad_convex(const int16_t *x, const int16_t *y) {
+static ITCM_CODE int quad_convex(const int16_t *x, const int16_t *y) {
     static const uint8_t o[4] = {0, 1, 3, 2};
     int pos = 0, neg = 0;
     for (int k = 0; k < 4; k++) {
@@ -200,7 +239,85 @@ static int quad_convex(const int16_t *x, const int16_t *y) {
     return pos == 4 || neg == 4;
 }
 
-static void draw_primitive(const uint32_t *p, uint32_t count) {
+/* ---- PS1 drawing area (GP0 E3/E4) scissor, in absolute VRAM coordinates, inclusive edges ----
+ * The minimap draws 16 unclipped 64x64 sprites (plus icons/arrow) and relies on a 72x72 DR_AREA
+ * to window them; menus/text also scissor with DR_AREA. Without this, the minimap spills over
+ * most of the screen. */
+static int16_t s_clip_x0 = 0, s_clip_y0 = 0, s_clip_x1 = 1023, s_clip_y1 = 511;
+static uint8_t s_scissor_active = 0;
+static inline void update_scissor_flag(void) {
+    s_scissor_active = (s_clip_x0 > s_draw_x || s_clip_y0 > s_draw_y || s_clip_x1 < s_draw_x + s_draw_w - 1 || s_clip_y1 < s_draw_y + s_draw_h - 1) ? 1u : 0u;
+}
+
+static inline int16_t clamp_area_x(int32_t v) { return (int16_t)(v < 0 ? 0 : (v > 1023 ? 1023 : v)); }
+static inline int16_t clamp_area_y(int32_t v) { return (int16_t)(v < 0 ? 0 : (v > 511 ? 511 : v)); }
+
+typedef struct { int32_t x, y, u, v, r, g, b; } ClipVtx; /* x,y,u,v in 1/16 units */
+/* Static scratch: keeps draw_primitive's stack frame small (DTCM user stack can overflow into .bss/.data) */
+static ClipVtx s_clip_tmp[12];
+static ClipVtx s_clip_poly[12];
+
+static int clip_poly_edge(const ClipVtx *in, int n, ClipVtx *out, int edge) {
+    int m = 0;
+    const int32_t lim_l = (int32_t)s_clip_x0 << 4, lim_r = ((int32_t)s_clip_x1 + 1) << 4;
+    const int32_t lim_t = (int32_t)s_clip_y0 << 4, lim_b = ((int32_t)s_clip_y1 + 1) << 4;
+    for (int i = 0; i < n; i++) {
+        const ClipVtx *a = &in[i], *b = &in[(i + 1) % n];
+        int32_t da, db, lim;
+        switch (edge) {
+            case 0: lim = lim_l; da = a->x - lim; db = b->x - lim; break;
+            case 1: lim = lim_r; da = lim - a->x; db = lim - b->x; break;
+            case 2: lim = lim_t; da = a->y - lim; db = b->y - lim; break;
+            default: lim = lim_b; da = lim - a->y; db = lim - b->y; break;
+        }
+        int ain = da >= 0, bin = db >= 0;
+        if (ain) out[m++] = *a;
+        if (ain != bin) {
+            int32_t den = da - db;
+            ClipVtx c;
+            #define LERP(f) (a->f + (int32_t)(((int64_t)(b->f - a->f) * da) / den))
+            c.x = LERP(x); c.y = LERP(y); c.u = LERP(u); c.v = LERP(v);
+            c.r = LERP(r); c.g = LERP(g); c.b = LERP(b);
+            #undef LERP
+            if (edge < 2) c.x = lim; else c.y = lim;
+            out[m++] = c;
+        }
+    }
+    return m;
+}
+
+/* Clip convex polygon (absolute 1/16 coords) against the drawing area. Returns new vertex count. */
+static int clip_poly_area(ClipVtx *poly, int n) {
+    int inside = 1, outside = 0;
+    const int32_t lim_l = (int32_t)s_clip_x0 << 4, lim_r = ((int32_t)s_clip_x1 + 1) << 4;
+    const int32_t lim_t = (int32_t)s_clip_y0 << 4, lim_b = ((int32_t)s_clip_y1 + 1) << 4;
+    int all_l = 1, all_r = 1, all_t = 1, all_b = 1;
+    for (int i = 0; i < n; i++) {
+        if (poly[i].x < lim_l || poly[i].x > lim_r || poly[i].y < lim_t || poly[i].y > lim_b) inside = 0;
+        if (poly[i].x >= lim_l) all_l = 0;
+        if (poly[i].x <= lim_r) all_r = 0;
+        if (poly[i].y >= lim_t) all_t = 0;
+        if (poly[i].y <= lim_b) all_b = 0;
+    }
+    outside = all_l || all_r || all_t || all_b;
+    if (inside) return n;
+    if (outside) return 0;
+    for (int e = 0; e < 4 && n > 0; e++) {
+        n = clip_poly_edge(poly, n, s_clip_tmp, e);
+        for (int i = 0; i < n; i++) poly[i] = s_clip_tmp[i];
+    }
+    return n;
+}
+
+static inline void emit_vtx_abs16(int32_t ax16, int32_t ay16, int16_t z) {
+    int32_t px = clamp_s32(ax16 - ((int32_t)s_draw_x << 4), -32760, 32760);
+    int32_t py = clamp_s32(ay16 - ((int32_t)s_draw_y << 4), -32760, 32760);
+    GFX_VERTEX16 = ((uint32_t)(uint16_t)py << 16) | (uint16_t)px;
+    GFX_VERTEX16 = (uint32_t)(uint16_t)z;
+    s_vtx_submitted++;
+}
+
+static ITCM_CODE void draw_primitive(const uint32_t *p, uint32_t count) {
     if (count == 0) return;
     uint32_t w0 = p[0];
     uint8_t cmd = (uint8_t)(w0 >> 24);
@@ -214,6 +331,14 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
                 s_cur_tpage = (uint16_t)(wk & 0x9FFu);
             } else if (ck == 0xE2u) {
                 s_cur_texwin = wk & 0x000FFFFFu;
+            } else if (ck == 0xE3u) {
+                s_clip_x0 = (int16_t)(wk & 0x3FFu);
+                s_clip_y0 = (int16_t)((wk >> 10) & 0x1FFu);
+                update_scissor_flag();
+            } else if (ck == 0xE4u) {
+                s_clip_x1 = (int16_t)(wk & 0x3FFu);
+                s_clip_y1 = (int16_t)((wk >> 10) & 0x1FFu);
+                update_scissor_flag();
             } else if (ck == 0xE5u) {
                 s_off_x = sext11(wk);
                 s_off_y = sext11(wk >> 11);
@@ -224,6 +349,79 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
 
     if (s_poly_submitted + 2u >= NDS_MAX_POLYS || s_vtx_submitted + 8u >= NDS_MAX_VERTS) {
         s_cap_drops++;
+        return;
+    }
+
+    /* Ultra-fast path for opaque textured quads (FT4: 0x2C/0x2D, GT4: 0x3C/0x3D) when unclipped */
+    if (__builtin_expect(!s_scissor_active && ((cmd & 0xEEu) == 0x2Cu), 1)) {
+        const int is_gouraud = (cmd & 0x10u) != 0;
+        const int is_raw     = (cmd & 0x01u) != 0;
+        uint32_t xy0, uv0, xy1, uv1, xy2, uv2, xy3, uv3;
+        uint32_t c0 = w0, c1 = w0, c2 = w0, c3 = w0;
+        if (!is_gouraud) {
+            xy0 = p[1]; uv0 = p[2];
+            xy1 = p[3]; uv1 = p[4];
+            xy2 = p[5]; uv2 = p[6];
+            xy3 = p[7]; uv3 = p[8];
+        } else {
+            xy0 = p[1]; uv0 = p[2];
+            c1  = p[3]; xy1 = p[4]; uv1 = p[5];
+            c2  = p[6]; xy2 = p[7]; uv2 = p[8];
+            c3  = p[9]; xy3 = p[10]; uv3 = p[11];
+        }
+        uint16_t clut = (uint16_t)(uv0 >> 16);
+        uint16_t tpage = (uint16_t)(uv1 >> 16);
+        s_cur_tpage = tpage & 0x9FFu;
+        uint8_t u0 = (uint8_t)uv0, v0 = (uint8_t)(uv0 >> 8);
+        uint8_t u1 = (uint8_t)uv1, v1 = (uint8_t)(uv1 >> 8);
+        uint8_t u2 = (uint8_t)uv2, v2 = (uint8_t)(uv2 >> 8);
+        uint8_t u3 = (uint8_t)uv3, v3 = (uint8_t)(uv3 >> 8);
+        uint8_t umax = u0; if (u1 > umax) umax = u1; if (u2 > umax) umax = u2; if (u3 > umax) umax = u3;
+        uint8_t vmin = v0; if (v1 < vmin) vmin = v1; if (v2 < vmin) vmin = v2; if (v3 < vmin) vmin = v3;
+        uint8_t vmax = v0; if (v1 > vmax) vmax = v1; if (v2 > vmax) vmax = v2; if (v3 > vmax) vmax = v3;
+        int voff = 0, semi = 1;
+        if (!ntex_bind(tpage, clut, umax, vmin, vmax, 0, s_cur_texwin, &voff, &semi)) {
+            s_tex_drops++;
+            return;
+        }
+        if (voff) { v0 = (uint8_t)(v0 - voff); v1 = (uint8_t)(v1 - voff); v2 = (uint8_t)(v2 - voff); v3 = (uint8_t)(v3 - voff); }
+        gx_set_tex(g_nds_tex_format, g_nds_pal_format);
+        gx_set_poly(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
+        int16_t vx[4] = { sext11(xy0), sext11(xy1), sext11(xy2), sext11(xy3) };
+        int16_t vy[4] = { sext11(xy0 >> 16), sext11(xy1 >> 16), sext11(xy2 >> 16), sext11(xy3 >> 16) };
+        int16_t z = next_poly_z();
+        uint16_t nc0 = is_raw ? 0x7FFFu : rgb8_to_nds(mod_color((uint8_t)c0, 1, 0), mod_color((uint8_t)(c0 >> 8), 1, 0), mod_color((uint8_t)(c0 >> 16), 1, 0));
+        if (__builtin_expect(quad_convex(vx, vy), 1)) {
+            GFX_BEGIN = GL_QUADS;
+            GFX_COLOR = nc0;
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u0), inttot16(v0));
+            GFX_VERTEX16 = pack_vtx_xy(vx[0], vy[0]);
+            GFX_VERTEX16 = (uint32_t)(uint16_t)z;
+            if (is_gouraud && !is_raw) GFX_COLOR = rgb8_to_nds(mod_color((uint8_t)c1, 1, 0), mod_color((uint8_t)(c1 >> 8), 1, 0), mod_color((uint8_t)(c1 >> 16), 1, 0));
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u1), inttot16(v1));
+            GFX_VERTEX_XY = pack_vtx_xy(vx[1], vy[1]);
+            if (is_gouraud && !is_raw) GFX_COLOR = rgb8_to_nds(mod_color((uint8_t)c3, 1, 0), mod_color((uint8_t)(c3 >> 8), 1, 0), mod_color((uint8_t)(c3 >> 16), 1, 0));
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u3), inttot16(v3));
+            GFX_VERTEX_XY = pack_vtx_xy(vx[3], vy[3]);
+            if (is_gouraud && !is_raw) GFX_COLOR = rgb8_to_nds(mod_color((uint8_t)c2, 1, 0), mod_color((uint8_t)(c2 >> 8), 1, 0), mod_color((uint8_t)(c2 >> 16), 1, 0));
+            GFX_TEX_COORD = TEXTURE_PACK(inttot16(u2), inttot16(v2));
+            GFX_VERTEX_XY = pack_vtx_xy(vx[2], vy[2]);
+            s_vtx_submitted += 4u;
+            s_poly_submitted++;
+        } else {
+            uint16_t nc1 = (!is_gouraud || is_raw) ? nc0 : rgb8_to_nds(mod_color((uint8_t)c1, 1, 0), mod_color((uint8_t)(c1 >> 8), 1, 0), mod_color((uint8_t)(c1 >> 16), 1, 0));
+            uint16_t nc2 = (!is_gouraud || is_raw) ? nc0 : rgb8_to_nds(mod_color((uint8_t)c2, 1, 0), mod_color((uint8_t)(c2 >> 8), 1, 0), mod_color((uint8_t)(c2 >> 16), 1, 0));
+            uint16_t nc3 = (!is_gouraud || is_raw) ? nc0 : rgb8_to_nds(mod_color((uint8_t)c3, 1, 0), mod_color((uint8_t)(c3 >> 8), 1, 0), mod_color((uint8_t)(c3 >> 16), 1, 0));
+            GFX_BEGIN = GL_TRIANGLES;
+            GFX_COLOR = nc0; GFX_TEX_COORD = TEXTURE_PACK(inttot16(u0), inttot16(v0)); GFX_VERTEX16 = pack_vtx_xy(vx[0], vy[0]); GFX_VERTEX16 = (uint32_t)(uint16_t)z;
+            if (is_gouraud && !is_raw) GFX_COLOR = nc1; GFX_TEX_COORD = TEXTURE_PACK(inttot16(u1), inttot16(v1)); GFX_VERTEX_XY = pack_vtx_xy(vx[1], vy[1]);
+            if (is_gouraud && !is_raw) GFX_COLOR = nc2; GFX_TEX_COORD = TEXTURE_PACK(inttot16(u2), inttot16(v2)); GFX_VERTEX_XY = pack_vtx_xy(vx[2], vy[2]);
+            if (is_gouraud && !is_raw) GFX_COLOR = nc1; GFX_TEX_COORD = TEXTURE_PACK(inttot16(u1), inttot16(v1)); GFX_VERTEX_XY = pack_vtx_xy(vx[1], vy[1]);
+            if (is_gouraud && !is_raw) GFX_COLOR = nc3; GFX_TEX_COORD = TEXTURE_PACK(inttot16(u3), inttot16(v3)); GFX_VERTEX_XY = pack_vtx_xy(vx[3], vy[3]);
+            if (is_gouraud && !is_raw) GFX_COLOR = nc2; GFX_TEX_COORD = TEXTURE_PACK(inttot16(u2), inttot16(v2)); GFX_VERTEX_XY = pack_vtx_xy(vx[2], vy[2]);
+            s_vtx_submitted += 6u;
+            s_poly_submitted += 2u;
+        }
         return;
     }
 
@@ -262,6 +460,20 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             }
         }
 
+        if (__builtin_expect(s_scissor_active, 0)) {
+            const int32_t cl = s_clip_x0, cr = (int32_t)s_clip_x1 + 1;
+            const int32_t ct = s_clip_y0, cb = (int32_t)s_clip_y1 + 1;
+            int all_l = 1, all_r = 1, all_t = 1, all_b = 1;
+            for (int v = 0; v < nverts; v++) {
+                int32_t ax = (int32_t)vx[v] + s_off_x, ay = (int32_t)vy[v] + s_off_y;
+                if (ax >= cl) all_l = 0;
+                if (ax <= cr) all_r = 0;
+                if (ay >= ct) all_t = 0;
+                if (ay <= cb) all_b = 0;
+            }
+            if (all_l || all_r || all_t || all_b) return;
+        }
+
         uint32_t poly_alpha = is_semi ? POLY_ALPHA(16) : POLY_ALPHA(31);
         int tex_alpha = 0;
         if (is_tex) {
@@ -286,11 +498,10 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             } else if (is_semi) {
                 tex_alpha = (semi == 2);
             }
-            GFX_TEX_FORMAT = s_tex_format;
-            GFX_PAL_FORMAT = s_pal_format;
+            gx_set_tex(s_tex_format, s_pal_format);
         } else {
             ntex_unbind();
-            GFX_TEX_FORMAT = 0;
+            gx_set_notex();
         }
 
         uint32_t abr_mode = ((uint32_t)tpage >> 5) & 3u;
@@ -303,7 +514,7 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
                     sum += m;
                     r[v] = 76; g[v] = 76; b[v] = 88;
                 }
-                uint32_t avg = sum / (uint32_t)nverts;
+                uint32_t avg = (nverts == 4) ? (sum >> 2) : ((sum * 21846u) >> 16);
                 if (avg < 8u) return;
                 uint32_t a = (avg * 11u + 127u) >> 8;
                 if (a < 1u) a = 1u;
@@ -325,33 +536,88 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
 
         int16_t z = next_poly_z();
         /* Shared POLY_ID(61) for abr==2 prevents 15+ overlapping smoke quads from stacking to opaque black on NDS GX */
-        uint32_t pid = !is_semi ? 0u : (abr_mode == 2u ? 61u : (!is_tex && !is_quad ? 62u : (1u + (s_semi_id++ % 60u))));
-        GFX_POLY_FORMAT = poly_alpha | POLY_CULL_NONE | POLY_ID(pid) |
-                          POLY_DEPTH_TEST_LESS | POLY_MODULATION;
+        uint32_t pid = !is_semi ? 0u : (abr_mode == 2u ? 61u : (!is_tex && !is_quad ? 62u : (1u + (s_semi_id = (s_semi_id + 1u >= 60u) ? 0u : (s_semi_id + 1u)))));
+        gx_set_poly(poly_alpha | POLY_CULL_NONE | POLY_ID(pid) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
 
-        if (is_quad && !quad_convex(vx, vy)) {
+        /* PS1 drawing-area scissor (only needed when DR_AREA is smaller than the draw viewport;
+         * full-viewport 3D polygons are clipped in hardware by the NDS GX engine) */
+        if (__builtin_expect(s_scissor_active, 0)) {
+            const int32_t cl = s_clip_x0, cr = (int32_t)s_clip_x1 + 1;
+            const int32_t ct = s_clip_y0, cb = (int32_t)s_clip_y1 + 1;
+            int inside = 1, all_l = 1, all_r = 1, all_t = 1, all_b = 1;
+            for (int v = 0; v < nverts; v++) {
+                int32_t ax = (int32_t)vx[v] + s_off_x, ay = (int32_t)vy[v] + s_off_y;
+                if (ax < cl || ax > cr || ay < ct || ay > cb) inside = 0;
+                if (ax >= cl) all_l = 0;
+                if (ax <= cr) all_r = 0;
+                if (ay >= ct) all_t = 0;
+                if (ay <= cb) all_b = 0;
+            }
+            if (all_l || all_r || all_t || all_b) return;
+            if (!inside) {
+                static const uint8_t perim_quad[4] = {0, 1, 3, 2};
+                static const uint8_t tri_a[3] = {0, 1, 2};
+                static const uint8_t tri_b[3] = {1, 3, 2};
+                const uint8_t *parts[2];
+                int part_n[2], nparts = 1;
+                if (is_quad && !quad_convex(vx, vy)) {
+                    parts[0] = tri_a; parts[1] = tri_b; part_n[0] = part_n[1] = 3; nparts = 2;
+                } else if (is_quad) {
+                    parts[0] = perim_quad; part_n[0] = 4;
+                } else {
+                    parts[0] = tri_a; part_n[0] = 3;
+                }
+                for (int pi = 0; pi < nparts; pi++) {
+                    int n = part_n[pi];
+                    for (int i = 0; i < n; i++) {
+                        int v = parts[pi][i];
+                        s_clip_poly[i].x = ((int32_t)vx[v] + s_off_x) << 4;
+                        s_clip_poly[i].y = ((int32_t)vy[v] + s_off_y) << 4;
+                        s_clip_poly[i].u = (int32_t)vu[v] << 4;
+                        s_clip_poly[i].v = (int32_t)vv[v] << 4;
+                        s_clip_poly[i].r = r[v]; s_clip_poly[i].g = g[v]; s_clip_poly[i].b = b[v];
+                    }
+                    n = clip_poly_area(s_clip_poly, n);
+                    if (n < 3) continue;
+                                    GFX_BEGIN = GL_TRIANGLES;
+                    for (int i = 1; i + 1 < n; i++) {
+                                            const int tri[3] = {0, i, i + 1};
+                        for (int k = 0; k < 3; k++) {
+                            const ClipVtx *c = &s_clip_poly[tri[k]];
+                            GFX_COLOR = rgb8_to_nds((uint8_t)c->r, (uint8_t)c->g, (uint8_t)c->b);
+                            if (is_tex) GFX_TEX_COORD = TEXTURE_PACK((int16_t)c->u, (int16_t)c->v);
+                            emit_vtx_abs16(c->x, c->y, z);
+                        }
+                        s_poly_submitted++;
+                    }
+                }
+                return;
+            }
+        }
+
+            if (is_quad && !quad_convex(vx, vy)) {
             static const uint8_t tri_order[6] = {0, 1, 2, 1, 3, 2};
             GFX_BEGIN = GL_TRIANGLES;
+            if (!is_gouraud) GFX_COLOR = rgb8_to_nds(r[0], g[0], b[0]);
             for (int i = 0; i < 6; i++) {
                 uint8_t v = tri_order[i];
-                GFX_COLOR = rgb8_to_nds(r[v], g[v], b[v]);
+                if (is_gouraud) GFX_COLOR = rgb8_to_nds(r[v], g[v], b[v]);
                 if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(vu[v]), inttot16(vv[v]));
-                emit_vtx(vx[v], vy[v], z);
+                if (i == 0) emit_vtx(vx[v], vy[v], z); else emit_vtx_xy(vx[v], vy[v]);
             }
-            GFX_END = 0;
             s_poly_submitted += 2u;
             return;
         }
 
         GFX_BEGIN = is_quad ? GL_QUADS : GL_TRIANGLES;
+        if (!is_gouraud) GFX_COLOR = rgb8_to_nds(r[0], g[0], b[0]);
         static const uint8_t kQuadOrder[4] = {0, 1, 3, 2};
         for (int i = 0; i < nverts; i++) {
             int v = is_quad ? kQuadOrder[i] : i;
-            GFX_COLOR = rgb8_to_nds(r[v], g[v], b[v]);
+            if (is_gouraud) GFX_COLOR = rgb8_to_nds(r[v], g[v], b[v]);
             if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(vu[v]), inttot16(vv[v]));
-            emit_vtx(vx[v], vy[v], z);
+            if (i == 0) emit_vtx(vx[v], vy[v], z); else emit_vtx_xy(vx[v], vy[v]);
         }
-        GFX_END = 0;
         s_poly_submitted++;
         return;
     }
@@ -382,6 +648,26 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
         else                     { w = 16; h = 16; }
         if (w <= 0 || h <= 0) return;
 
+        /* PS1 drawing-area scissor: rectangles are axis-aligned, clip exactly and shift UVs */
+        int spr_clipped = 0;
+        {
+            int32_t ax0 = (int32_t)x + s_off_x, ay0 = (int32_t)y + s_off_y;
+            int32_t ax1 = ax0 + w, ay1 = ay0 + h;
+            int32_t dl = 0, dt = 0;
+            if (ax0 < s_clip_x0) dl = (int32_t)s_clip_x0 - ax0;
+            if (ay0 < s_clip_y0) dt = (int32_t)s_clip_y0 - ay0;
+            if (ax1 > (int32_t)s_clip_x1 + 1) ax1 = (int32_t)s_clip_x1 + 1;
+            if (ay1 > (int32_t)s_clip_y1 + 1) ay1 = (int32_t)s_clip_y1 + 1;
+            if (ax1 <= ax0 + dl || ay1 <= ay0 + dt) return;
+            if (dl || dt || ax1 != ax0 + w || ay1 != ay0 + h) spr_clipped = 1;
+            x = (int16_t)(x + dl);
+            y = (int16_t)(y + dt);
+            u = (uint8_t)(u + dl);
+            v = (uint8_t)(v + dt);
+            w = (int16_t)(ax1 - ax0 - dl);
+            h = (int16_t)(ay1 - ay0 - dt);
+        }
+
         uint8_t cr = mod_color((uint8_t)(w0 & 0xFFu), is_tex, is_raw);
         uint8_t cg = mod_color((uint8_t)((w0 >> 8) & 0xFFu), is_tex, is_raw);
         uint8_t cb = mod_color((uint8_t)((w0 >> 16) & 0xFFu), is_tex, is_raw);
@@ -396,6 +682,7 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             int semi = 1;
             int add = is_semi && (((s_cur_tpage >> 5) & 3u) != 0u);
             if (!ntex_bind(s_cur_tpage, clut, umax, v, vmax, add, s_cur_texwin, &voff, &semi)) {
+                s_tex_drops++;
                 return;
             }
             if (is_semi && !semi) {
@@ -404,11 +691,10 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             } else if (is_semi) {
                 tex_alpha = (semi == 2);
             }
-            GFX_TEX_FORMAT = s_tex_format;
-            GFX_PAL_FORMAT = s_pal_format;
+            gx_set_tex(s_tex_format, s_pal_format);
         } else {
             ntex_unbind();
-            GFX_TEX_FORMAT = 0;
+            gx_set_notex();
         }
 
         if (is_semi && tex_alpha) {
@@ -460,21 +746,20 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
         }
 
         int16_t z = next_poly_z();
-        uint32_t pid = is_semi ? (1u + (s_semi_id++ % 61u)) : 0u;
-        GFX_POLY_FORMAT = poly_alpha | POLY_CULL_NONE | POLY_ID(pid) |
-                          POLY_DEPTH_TEST_LESS | POLY_MODULATION;
+        uint32_t pid = is_semi ? (1u + (s_semi_id = (s_semi_id + 1u >= 61u) ? 0u : (s_semi_id + 1u))) : 0u;
+            gx_set_poly(poly_alpha | POLY_CULL_NONE | POLY_ID(pid) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
         GFX_BEGIN = GL_QUADS;
         GFX_COLOR = rgb8_to_nds(cr, cg, cb);
         int tv0 = (int)v - voff; if (tv0 < 0) tv0 = 0;
         int tv1 = tv0 + h;
         /* Crisp 1:1 native DS-pixel rendering for MML2 message font glyphs (4bpp page 0x1f, <=16x16):
          * avoids 0.8x nearest-neighbor dropping 1-pixel vertical stems and horizontal crossbars! */
-        if (is_tex && ((s_cur_tpage & 0x1Fu) == 0x1Fu) && (((s_cur_tpage >> 7) & 3u) == 0u) &&
+        if (!spr_clipped && is_tex && ((s_cur_tpage & 0x1Fu) == 0x1Fu) && (((s_cur_tpage >> 7) & 3u) == 0u) &&
             w > 0 && w <= 16 && h > 0 && h <= 16) {
             int32_t sx = (int32_t)x + (int32_t)s_off_x - (int32_t)s_draw_x;
             int32_t sy = (int32_t)y + (int32_t)s_off_y - (int32_t)s_draw_y;
-            int32_t dx = (sx * 4 + 2) / 5;
-            int32_t dy = (sy * 4 + 2) / 5;
+            int32_t dx = ((sx * 4 + 2) * 13108) >> 16;
+            int32_t dy = ((sy * 4 + 2) * 13108) >> 16;
             GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv0));
             emit_vtx_dspx(dx, dy, z);
             GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv0));
@@ -487,19 +772,18 @@ static void draw_primitive(const uint32_t *p, uint32_t count) {
             if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv0));
             emit_vtx(x, y, z);
             if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv0));
-            emit_vtx((int16_t)(x + w), y, z);
+            emit_vtx_xy((int16_t)(x + w), y);
             if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u + w), inttot16(tv1));
-            emit_vtx((int16_t)(x + w), (int16_t)(y + h), z);
+            emit_vtx_xy((int16_t)(x + w), (int16_t)(y + h));
             if (is_tex) GFX_TEX_COORD = TEXTURE_PACK(inttot16(u), inttot16(tv1));
-            emit_vtx(x, (int16_t)(y + h), z);
+            emit_vtx_xy(x, (int16_t)(y + h));
         }
-        GFX_END = 0;
         s_poly_submitted++;
     }
 }
 
 /* ---- PS1 libgpu API ---- */
-unsigned long *ClearOTagR(unsigned long *ot, int n) {
+ITCM_CODE unsigned long *ClearOTagR(unsigned long *ot, int n) {
     uint32_t *p = (uint32_t *)ot;
     if (!p || n <= 0) return ot;
     p[0] = 0x00FFFFFFu;
@@ -509,7 +793,7 @@ unsigned long *ClearOTagR(unsigned long *ot, int n) {
     return ot;
 }
 
-void DrawOTag(void *p) {
+ITCM_CODE void DrawOTag(void *p) {
     if (!p) return;
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -519,8 +803,8 @@ void DrawOTag(void *p) {
 
     uint32_t cur = PacketPlace(p);
     int safety = 32768;
-    while (cur != 0x00FFFFFFu && safety-- > 0) {
-        const uint32_t *node = (const uint32_t *)PacketAt(cur);
+    while (cur < 0x00100000u && safety-- > 0) {
+        const uint32_t *node = (const uint32_t *)(uintptr_t)(0x02000000u + (cur << 2));
         uint32_t tag = node[0];
         uint32_t next = tag & 0x00FFFFFFu;
         uint32_t len = tag >> 24;
@@ -577,6 +861,13 @@ DRAWENV *PutDrawEnv(DRAWENV *env) {
     s_off_x  = env->ofs[0];
     s_off_y  = env->ofs[1];
     s_cur_tpage = (uint16_t)(env->tpage & 0x9FFu);
+    if (env->clip.w > 0 && env->clip.h > 0) {
+        s_clip_x0 = clamp_area_x(env->clip.x);
+        s_clip_y0 = clamp_area_y(env->clip.y);
+        s_clip_x1 = clamp_area_x((int32_t)env->clip.x + env->clip.w - 1);
+        s_clip_y1 = clamp_area_y((int32_t)env->clip.y + env->clip.h - 1);
+        update_scissor_flag();
+    }
     if (env->clip.w > 0 && env->clip.w <= 320 && env->clip.h > 0 && env->clip.h <= 240) {
         ntex_note_draw_area((u16)env->clip.x, (u16)env->clip.y,
                             (u16)(env->clip.x + env->clip.w - 1), (u16)(env->clip.y + env->clip.h - 1));
@@ -620,10 +911,15 @@ void SetDrawTPage(DR_TPAGE *p, int dfe, int dtd, int tpage) {
 }
 
 void SetDrawArea(DR_AREA *p, RECT *r) {
-    (void)r;
     p->tag = 0x02000000u;
-    p->code[0] = 0xE3000000u;
-    p->code[1] = 0xE4000000u;
+    if (r) {
+        p->code[0] = 0xE3000000u | ((uint32_t)clamp_area_y(r->y) << 10) | (uint32_t)clamp_area_x(r->x);
+        p->code[1] = 0xE4000000u | ((uint32_t)clamp_area_y((int32_t)r->y + r->h - 1) << 10) |
+                     (uint32_t)clamp_area_x((int32_t)r->x + r->w - 1);
+    } else {
+        p->code[0] = 0xE3000000u;
+        p->code[1] = 0xE4000000u;
+    }
 }
 
 void SetDrawOffset(DR_OFFSET *p, unsigned short *ofs) {
